@@ -5,7 +5,7 @@
  * server is unreachable.
  */
 
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 await vi.hoisted(async () => {
   const { useTestDatabase } = await import('@/lib/__tests__/helpers/test-db')
@@ -24,6 +24,8 @@ vi.mock('@/lib/session', async () => {
   return { getCurrentUser: async () => session.user }
 })
 
+import { getEncryptionKey } from '@/lib/crypto/encryption-key'
+import { createMailboxOAuthState } from '@/lib/receipts/mailbox/oauth'
 import { available, useMatrix, prisma, Who, ids, SECRET, Call, call, A, p, WRITES, READS, READS_LET_THROUGH, OWN_PREFERENCES, LEAVE_COMPANY } from './helpers/authorization-matrix'
 
 describe.skipIf(!available)('authorization matrix', () => {
@@ -180,6 +182,33 @@ describe.skipIf(!available)('authorization matrix', () => {
     })
   })
 
+  describe('own emails (any signed-in user, no company)', () => {
+    beforeAll(reseed)
+    const notifications = (method: 'GET' | 'PUT', body?: unknown): Call => ({
+      label: `emails ${method}`,
+      route: 'accountNotifications',
+      method,
+      path: () => '/api/account/notifications',
+      ...(body === undefined ? {} : { body: () => body }),
+    })
+    const read = async (who: Who) => (await (await call(who, notifications('GET'))).json()) as { receiptDigest: boolean }
+
+    it('anonymous: 401 on read and write', async () => {
+      expect((await call('anonymous', notifications('GET'))).status).toBe(401)
+      expect((await call('anonymous', notifications('PUT', { receiptDigest: false }))).status).toBe(401)
+    })
+
+    it('every role turns its own weekly email off, and only its own', async () => {
+      expect(await read('viewer')).toEqual({ receiptDigest: true })
+      for (const who of ['viewer', 'accountant', 'companyAdmin', 'memberB', 'admin'] as const) {
+        expect((await call(who, notifications('PUT', { receiptDigest: false }))).status, who).toBe(200)
+        expect(await read(who), who).toEqual({ receiptDigest: false })
+      }
+      expect((await call('accountant', notifications('PUT', { receiptDigest: true, userId: 'u-viewer' }))).status).toBe(400)
+      expect(await read('viewer')).toEqual({ receiptDigest: false })
+    })
+  })
+
   describe('own sidebar menu (any role, per company)', () => {
     beforeAll(reseed)
     const menu = (method: 'GET' | 'PUT', body?: unknown): Call => ({
@@ -323,6 +352,84 @@ describe.skipIf(!available)('authorization matrix', () => {
       // Retried: nothing more
       expect((await call('accountant', attachOther)).status).toBe(200)
       expect(await prisma.attachment.count({ where: { bankTransactionId: ids.aTransaction } })).toBe(1)
+    })
+  })
+
+  describe('receipt email address (read banking:reconcile, create or change settings:update)', () => {
+    beforeAll(async () => {
+      await reseed()
+      process.env.KLEDG_RECEIPTS_EMAIL_DOMAIN = 'justificatifs.example.fr'
+      process.env.POSTMARK_INBOUND_PASSWORD = 'a-long-postmark-password'
+    })
+    afterAll(() => {
+      delete process.env.KLEDG_RECEIPTS_EMAIL_DOMAIN
+      delete process.env.POSTMARK_INBOUND_PASSWORD
+    })
+
+    const read: Call = { label: 'read the receipt address', route: 'receiptInbox', method: 'GET', path: () => `/api/receipts/inbox?companyId=${A()}` }
+    const renew: Call = { label: 'create or change the receipt address', route: 'receiptInbox', method: 'POST', path: () => '/api/receipts/inbox', body: () => ({ companyId: A() }) }
+
+    it.each([read, renew].map((c) => [c.label, c] as const))('%s: anonymous 401, member of B 404', async (_label, c) => {
+      expect((await call('anonymous', c)).status).toBe(401)
+      expect((await call('memberB', c)).status).toBe(404)
+    })
+
+    it('serves the address on GET and creates or changes it on POST only', async () => {
+      const routes = await import('@/app/api/receipts/inbox/route')
+      expect(Object.keys(routes).sort()).toEqual(['GET', 'POST'])
+    })
+
+    it('an administrator creates the address; a viewer neither reads nor changes it', async () => {
+      expect((await call('viewer', read)).status).toBe(403)
+      expect((await call('viewer', renew)).status).toBe(403)
+      const created = await call('companyAdmin', renew)
+      expect(created.status).toBe(200)
+      const { address } = (await created.json()) as { address: string }
+      expect(address).toMatch(/^[a-z0-9]{16}@justificatifs\.example\.fr$/)
+      expect(((await (await call('accountant', read)).json()) as { address: string }).address).toBe(address)
+    })
+  })
+
+  describe('receipt mailbox (read banking:reconcile, connect or remove settings:update)', () => {
+    beforeAll(reseed)
+
+    // An invalid host is refused by the body schema: no IMAP connection is ever opened here
+    const BAD = { host: 'not a host', username: 'factures@atelier.fr', password: 'x', folder: 'INBOX', mode: 'read' }
+    const show: Call = { label: 'read the receipt mailbox', route: 'receiptMailbox', method: 'GET', path: () => `/api/receipts/mailbox?companyId=${A()}` }
+    const save: Call = { label: 'connect the receipt mailbox', route: 'receiptMailbox', method: 'PUT', path: () => '/api/receipts/mailbox', body: () => ({ companyId: A(), ...BAD }) }
+    const remove: Call = { label: 'remove the receipt mailbox', route: 'receiptMailbox', method: 'DELETE', path: () => `/api/receipts/mailbox?companyId=${A()}` }
+    const folders: Call = { label: 'list the mailbox folders', route: 'receiptMailboxFolders', method: 'POST', path: () => '/api/receipts/mailbox/folders', body: () => ({ companyId: A(), ...BAD }) }
+    const read: Call = { label: 'read the mailbox now', route: 'receiptMailboxRead', method: 'POST', path: () => '/api/receipts/mailbox/read', body: () => ({ companyId: A() }) }
+    // No Google client on this instance: starting is refused (400) before any redirection
+    const start: Call = { label: 'sign in to the mailbox with an account', route: 'receiptMailboxOAuth', method: 'POST', path: () => '/api/receipts/mailbox/oauth', body: () => ({ companyId: A(), provider: 'google' }) }
+    // A state signed for company A, started by someone else, without this browser's cookie
+    const state = () => createMailboxOAuthState({ companyId: A(), provider: 'google', userId: 'someone-else' }, getEncryptionKey() as string)
+    const callback: Call = { label: 'come back from the account sign-in', route: 'receiptMailboxOAuthCallback', method: 'GET', path: () => `/api/receipts/mailbox/oauth/callback?code=abc&state=${encodeURIComponent(state())}` }
+    const ALL = [show, save, remove, folders, read, start, callback]
+
+    it('exposes GET, PUT and DELETE, and a POST for the folders and for reading now', async () => {
+      expect(Object.keys(await import('@/app/api/receipts/mailbox/route')).sort()).toEqual(['DELETE', 'GET', 'PUT'])
+      expect(Object.keys(await import('@/app/api/receipts/mailbox/folders/route'))).toEqual(['POST'])
+      expect(Object.keys(await import('@/app/api/receipts/mailbox/read/route'))).toEqual(['POST'])
+      expect(Object.keys(await import('@/app/api/receipts/mailbox/oauth/route')).filter((k) => k !== 'dynamic')).toEqual(['POST'])
+      expect(Object.keys(await import('@/app/api/receipts/mailbox/oauth/callback/route')).filter((k) => k !== 'dynamic')).toEqual(['GET'])
+    })
+
+    it.each(ALL.map((c) => [c.label, c] as const))('%s: anonymous 401, member of B 404, viewer 403', async (_label, c) => {
+      expect((await call('anonymous', c)).status).toBe(401)
+      expect((await call('memberB', c)).status).toBe(404)
+      expect((await call('viewer', c)).status).toBe(403)
+    })
+
+    it('an administrator reads the empty mailbox, gets a 400 for a bad host and a 404 with nothing to read or remove', async () => {
+      expect(await (await call('companyAdmin', show)).json()).toMatchObject({ configured: false })
+      expect((await call('companyAdmin', save)).status).toBe(400)
+      expect((await call('companyAdmin', folders)).status).toBe(400)
+      expect((await call('companyAdmin', read)).status).toBe(404)
+      expect((await call('companyAdmin', remove)).status).toBe(404)
+      expect((await call('companyAdmin', start)).status).toBe(400)
+      // The state is someone else's, and this browser has no cookie: refused, nothing exchanged
+      expect((await call('companyAdmin', callback)).status).toBe(403)
     })
   })
 

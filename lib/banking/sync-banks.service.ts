@@ -7,6 +7,13 @@
  * synchronization, which Ponto reserves to a user who is present
  * (https://documentation.myponto.com/custom-integrations). Ponto refreshes
  * from the banks four times a day by itself.
+ *
+ * For Qonto, the run also copies the receipts added at Qonto since the
+ * last one (the debits of the last 60 days whose Qonto data lists a new
+ * receipt), then matches the staged receipts again: a transaction that got
+ * its receipt no longer waits for one. The receipt mailboxes of the
+ * companies are read after the banks (lib/receipts/mailbox), and on
+ * Mondays the weekly email of missing receipts goes (lib/receipts/digest).
  */
 
 import { timingSafeEqual } from 'crypto'
@@ -20,6 +27,12 @@ import { errorReason } from '@/lib/banking/errors'
 import { BANK_PROVIDERS } from '@/lib/banking/providers'
 import { withSystemContext } from '@/lib/rls/context'
 import { offloadExpenseReceiptsToQonto } from '@/lib/receipts/offload-to-qonto.service'
+import { suggestReceiptMatches } from '@/lib/receipts/suggest-receipts.service'
+import { readAllMailboxes } from '@/lib/receipts/mailbox/mailbox.service'
+import { isDigestDay, sendReceiptDigests } from '@/lib/receipts/digest/receipt-digest.service'
+import { syncQontoAttachments } from '@/lib/integrations/providers/qonto/sync-attachments'
+import { logger } from '@/lib/logger'
+import { addUtcDays, todayUtc } from '@/lib/utils/date'
 import { writeAuditLog } from '@/lib/audit'
 import { withinRateLimit } from '@/lib/rate-limit'
 import { bankSyncPause } from '@/lib/banking/sync-pause'
@@ -55,8 +68,9 @@ function cronFeatures(provider: string): IntegrationFeature[] {
  */
 export async function syncAllBankIntegrations(
   encryptionKey: string,
-  options: { notSyncedSince?: Date } = {},
+  options: { notSyncedSince?: Date; now?: Date } = {},
 ): Promise<BankSyncRunResult[]> {
+  const now = options.now ?? new Date()
   const stale = options.notSyncedSince
     ? { OR: [{ lastSyncAt: null }, { lastSyncAt: { lt: options.notSyncedSince } }] }
     : {}
@@ -86,6 +100,8 @@ export async function syncAllBankIntegrations(
           const synced = await syncIntegration(integration.id, encryptionKey, cronFeatures(integration.provider), { maxDays: 30 })
           // Expense receipts handed to Qonto, when the instance opts in (lib/receipts/offload-to-qonto.service.ts); never fails the sync.
           if (integration.provider === 'QONTO' && synced.success) await offloadExpenseReceiptsToQonto(integration.companyId).catch(() => undefined)
+          // Receipts added at Qonto since: the debits of the window whose Qonto data lists a new one; never fails the sync
+          if (integration.provider === 'QONTO' && synced.success) await syncDailyQontoReceipts(integration.companyId, now)
           await writeAuditLog(synced.success ? 'info' : 'warn', 'Synchronisation bancaire planifiée', {
             action: 'cron.bank-sync',
             companyId: integration.companyId,
@@ -104,6 +120,19 @@ export async function syncAllBankIntegrations(
   return results
 }
 
+/** Days of Qonto debits looked at by the daily receipt sync: receipts are usually added in the weeks after a payment. */
+const RECEIPT_WINDOW_DAYS = 60
+
+async function syncDailyQontoReceipts(companyId: string, now: Date): Promise<void> {
+  try {
+    const result = await syncQontoAttachments(companyId, { since: addUtcDays(todayUtc(now), -RECEIPT_WINDOW_DAYS) })
+    // Transactions that got their receipt no longer wait for a staged one
+    if (result.created > 0) await suggestReceiptMatches(companyId, now)
+  } catch (error) {
+    logger.warn('[Cron] Daily Qonto receipt sync failed', { companyId, reason: errorReason(error) })
+  }
+}
+
 function base(integration: { id: string; companyId: string; provider: string }) {
   return { companyId: integration.companyId, integrationId: integration.id, provider: integration.provider }
 }
@@ -119,6 +148,11 @@ export function isCronRequest(request: Request): boolean {
 
 /** Without CRON_SECRET, an integration synced less than this long ago is skipped. */
 const KEYLESS_MIN_INTERVAL_MS = 20 * 3_600_000
+
+/** Mondays, after the banks and the mailboxes: the week's email of missing receipts (once a week per user, never throws). */
+async function weeklyDigest(now: Date = new Date()): Promise<void> {
+  if (isDigestDay(now)) await sendReceiptDigests(now)
+}
 
 /**
  * GET handler of the cron routes.
@@ -148,13 +182,17 @@ export async function handleBankSyncCron(request: Request): Promise<Response> {
       if (!(await withinRateLimit('cron-keyless', 'instance'))) {
         return NextResponse.json({ success: true, synced: 0, skipped: 'rate-limited' })
       }
-      const results = await syncAllBankIntegrations(encryptionKey, {
-        notSyncedSince: new Date(Date.now() - KEYLESS_MIN_INTERVAL_MS),
-      })
+      const notSyncedSince = new Date(Date.now() - KEYLESS_MIN_INTERVAL_MS)
+      const results = await syncAllBankIntegrations(encryptionKey, { notSyncedSince })
+      await readAllMailboxes(new Date(), { notReadSince: notSyncedSince })
+      await weeklyDigest()
       return NextResponse.json({ success: true, synced: results.filter((r) => !r.paused).length })
     }
     const results = await syncAllBankIntegrations(encryptionKey)
-    return NextResponse.json({ success: true, synced: results.filter((r) => !r.paused).length, results })
+    // Receipt mailboxes read after the banks: a receipt read now can match a line synced just before
+    const mailboxes = await readAllMailboxes()
+    await weeklyDigest()
+    return NextResponse.json({ success: true, synced: results.filter((r) => !r.paused).length, results, mailboxes: mailboxes.length })
   } catch (error) {
     return toErrorResponse(error)
   }

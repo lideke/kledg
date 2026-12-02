@@ -30,6 +30,7 @@ import { addIsoDays, formatIsoDateFr, lastDayOfMonth } from '@/lib/utils/date'
 import { RULES, type RuleId } from './rules'
 import { defaultVatFilingDay, type DeadlineSettings } from './settings'
 import type { Deadline } from './types'
+import { SIMPLIFIED_VAT_LAST_YEAR } from '@/lib/vat-returns/regime'
 import { bpfDeadlineOf } from '@/lib/training-report/deadline'
 import { annualDeclarationDate, releveDates } from '@/lib/payroll-tax/rules'
 
@@ -143,8 +144,6 @@ export const CVAE_LAST_YEAR = 2029
 /** CFE acompte of 15 June when the CFE of the year before reached 3 000 € (CGI art. 1679 quinquies), in cents. */
 export const CFE_ACOMPTE_THRESHOLD_CENTS = 300_000
 
-/** The VAT regime from 1 January 2027 is réel normal or franchise only (loi n° 2025-127, art. 38). */
-const SIMPLIFIED_VAT_LAST_YEAR = 2026
 
 /** Legal forms that approve their accounts within six months and file them with the greffe (unknown included). */
 const ACCOUNTS_FILING_FORMS = new Set(['SARL', 'EURL', 'SELARL', 'SA', 'SAS', 'SASU', 'SELAS', 'SCA'])
@@ -323,6 +322,9 @@ function toDeadline(c: Candidate): Deadline {
   if (c.extendedDate) deadline.extendedDate = c.extendedDate
   return deadline
 }
+
+/** DAS2: fees and the like above 2 400 € to one beneficiary (CGI art. 240; BOI-BIC-DECLA-30-70-20 § 140). */
+const DAS2_CONDITION = "Si plus de 2 400 € d'honoraires, commissions ou autres rémunérations ont été versés à un même bénéficiaire dans l'année."
 
 const ONLINE_EXTENSION_NOTE =
   "15 jours de plus en cas de télédéclaration, un délai que l'administration annonce chaque année."
@@ -520,7 +522,9 @@ function corporateTaxDeadlines(input: DeadlineInput, spans: FiscalYearSpan[]): C
         legalDate: liasseDate,
         bringForward: !december,
         label: `Déclaration des honoraires versés en ${coveredYear}`,
-        condition: 'Si plus de 2 400 € ont été versés à un même bénéficiaire dans l\'année.',
+        condition: DAS2_CONDITION,
+        extendedDate: addIsoDays(liasseDate, 15),
+        note: ONLINE_EXTENSION_NOTE,
         projected,
       })
     }
@@ -548,6 +552,21 @@ function yearlyDeadlines(input: DeadlineInput): Candidate[] {
   const out: Candidate[] = []
   const foundationYear = company.foundationDate ? yearOf(company.foundationDate) : null
   for (let y = yearOf(input.from) - 1; y <= yearOf(input.to); y++) {
+    // DAS2 of a company not subject to IS: no results return to file it with,
+    // so the second business day after 1 May (DGFiP specifications, revenus
+    // 2026). A company under IS files it with its liasse (corporateTaxDeadlines).
+    if (settings.das2 && !corporateTaxRegimeAt(company, `${y}-12-31`)) {
+      const date = secondBusinessDayAfterMayFirst(y + 1)
+      out.push({
+        key: `${y}`,
+        ruleId: 'das2',
+        legalDate: date,
+        label: `Déclaration des honoraires versés en ${y}`,
+        condition: DAS2_CONDITION,
+        extendedDate: addIsoDays(date, 15),
+        note: ONLINE_EXTENSION_NOTE,
+      })
+    }
     // CVAE: nothing for the years after its abolition (2030 on).
     if (settings.cvae && y <= CVAE_LAST_YEAR) {
       const date = secondBusinessDayAfterMayFirst(y + 1)

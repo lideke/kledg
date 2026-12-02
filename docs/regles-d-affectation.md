@@ -1,6 +1,6 @@
 # Règles d'affectation
 
-Le guide d'utilisation (à quoi servent les règles, étapes, priorités, erreurs fréquentes) est sur le site : [Créer des règles d'affectation](https://www.kledg.com/fr/docs/creer-des-regles-d-affectation). Cette page décrit le fonctionnement technique : application des règles, choix entre plusieurs règles, écritures créées et migration.
+Le guide d'utilisation (à quoi servent les règles, étapes, priorités, erreurs fréquentes) est sur le site : [Créer des règles d'affectation](https://www.kledg.com/fr/docs/banque/creer-des-regles-d-affectation). Cette page décrit le fonctionnement technique : application des règles, choix entre plusieurs règles, écritures créées et migration.
 
 Une règle se crée depuis la page **Règles d'affectation** (**Nouvelle règle**), depuis la [bibliothèque de règles](bibliotheque-de-regles.md) (modèles prêts à l'emploi, ou copie depuis une autre société) ou depuis une transaction (**Créer une règle à partir de cette transaction**), qui préremplit les conditions et un nom tiré de la contrepartie ou du libellé nettoyé (« CB Billet de train 12/03 » devient « Billet de train »).
 
@@ -44,7 +44,7 @@ Quand plusieurs règles correspondent à une même transaction, Kledg retient la
 
 ## Écritures créées
 
-Une règle crée toujours l'écriture **en brouillon**, rapprochée de sa transaction. Le brouillon reçoit son numéro définitif à la validation (PCG art. 1031-3) ; jusque-là, il se corrige ou se supprime, et annuler le rapprochement le supprime.
+Une règle crée toujours l'écriture **en brouillon**, rapprochée de sa transaction. La ligne de banque reprend exactement le montant de l'opération, au crédit pour une sortie d'argent et au débit pour une entrée ; une règle dont les lignes ne donnent pas ce montant est refusée (`prepareRuleEntry`, `lib/transactions/rule-executor.ts`). La TVA d'une ligne est passée du côté de sa ligne : un remboursement de fournisseur reverse la TVA déductible. Les opérations en attente, refusées ou annulées ne sont jamais comptabilisées (`lib/banking/postable.ts`). Le brouillon reçoit son numéro définitif à la validation (PCG art. 1031-3) ; jusque-là, il se corrige ou se supprime, et annuler le rapprochement le supprime.
 
 La case « Nécessite une approbation » a été retirée : toutes les écritures des règles attendent déjà une validation. La colonne correspondante reste dans la base pour les versions publiées, mais n'est plus lue.
 

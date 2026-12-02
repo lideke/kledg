@@ -87,9 +87,17 @@ export async function seedCompany(prefix: 'a' | 'b', name: string, slug: string,
       entryNumber: '2',
       date: new Date('2026-03-02T00:00:00Z'),
       description: 'Validée',
-      status: 'validated',
+      status: 'draft',
     },
   })
+  // Created as a draft, then validated: the database refuses an entry inserted as validated (#161)
+  await prisma.entryLine.createMany({
+    data: [
+      { accountingEntryId: validated.id, accountId: bank.id, accountFiscalYearId: fy.id, accountingEntryNumber: '2', debit: 50, credit: 0 },
+      { accountingEntryId: validated.id, accountId: sales.id, accountFiscalYearId: fy.id, accountingEntryNumber: '2', debit: 0, credit: 50 },
+    ],
+  })
+  await prisma.accountingEntry.update({ where: { id: validated.id }, data: { status: 'validated' } })
   // A validated invoice and its payment on the customer account, lettered AA (unlettering succeeds, lettering again is a 409)
   const receivable = await prisma.account.create({ data: { companyId: company.id, fiscalYearId: fy.id, code: '411000', label: 'Clients' } })
   const invoice = await prisma.accountingEntry.create({
@@ -397,6 +405,7 @@ export const ROUTE_MODULES = {
   dashboardLayout: () => import('@/app/api/dashboard/layout/route'),
   appearance: () => import('@/app/api/account/appearance/route'),
   displayMode: () => import('@/app/api/account/display-mode/route'),
+  accountNotifications: () => import('@/app/api/account/notifications/route'),
   simpleCounts: () => import('@/app/api/companies/[id]/simple/counts/route'),
   sidebarPreferences: () => import('@/app/api/companies/[id]/sidebar-preferences/route'),
   importFile: () => import('@/app/api/import/route'),
@@ -483,6 +492,7 @@ export const ROUTE_MODULES = {
   depreciationRecord: () => import('@/app/api/fixed-assets/[id]/depreciation/[entryId]/route'),
   depreciationCandidates: () => import('@/app/api/fixed-assets/[id]/depreciation/[entryId]/candidates/route'),
   depreciationPost: () => import('@/app/api/fixed-assets/[id]/depreciation/[entryId]/post/route'),
+  fixedAssetDisposal: () => import('@/app/api/fixed-assets/[id]/disposal/route'),
   trialBalance: () => import('@/app/api/reports/trial-balance/route'),
   grandLivre: () => import('@/app/api/reports/grand-livre/route'),
   journalReport: () => import('@/app/api/reports/journal/route'),
@@ -548,6 +558,12 @@ export const ROUTE_MODULES = {
   simpleConfirm: () => import('@/app/api/simple/expenses/[id]/confirm/route'),
   simpleConfirmAll: () => import('@/app/api/simple/expenses/confirm-all/route'),
   simpleReceipt: () => import('@/app/api/simple/expenses/[id]/receipt/route'),
+  receiptInbox: () => import('@/app/api/receipts/inbox/route'),
+  receiptMailbox: () => import('@/app/api/receipts/mailbox/route'),
+  receiptMailboxFolders: () => import('@/app/api/receipts/mailbox/folders/route'),
+  receiptMailboxRead: () => import('@/app/api/receipts/mailbox/read/route'),
+  receiptMailboxOAuth: () => import('@/app/api/receipts/mailbox/oauth/route'),
+  receiptMailboxOAuthCallback: () => import('@/app/api/receipts/mailbox/oauth/callback/route'),
   stagedReceipts: () => import('@/app/api/receipts/staged/route'),
   stagedReceipt: () => import('@/app/api/receipts/staged/[id]/route'),
   stagedReceiptMatch: () => import('@/app/api/receipts/staged/[id]/match/route'),
@@ -781,6 +797,8 @@ export const WRITES: Call[] = [
   { label: 'create fixed asset', route: 'fixedAssets', method: 'POST', path: () => '/api/fixed-assets', body: () => ({ companyId: A(), label: 'Serveur', acquisitionDate: '2026-02-01', acquisitionValue: 900, depreciationDuration: 3, depreciationStartDate: '2026-02-01', assetAccountId: ids.aSpare, depreciationAccountId: ids.aSpare, expenseAccountId: ids.aAccount }) },
   { label: 'update fixed asset', route: 'fixedAsset', method: 'PATCH', path: () => `/api/fixed-assets/${ids.aFixedAsset}`, params: p({ id: () => ids.aFixedAsset }), body: () => ({ comment: 'Poste 2' }) },
   { label: 'delete fixed asset', route: 'fixedAsset', method: 'DELETE', path: () => `/api/fixed-assets/${ids.aFixedAsset}`, params: p({ id: () => ids.aFixedAsset }) },
+  { label: 'preview fixed asset disposal', route: 'fixedAssetDisposal', method: 'POST', path: () => `/api/fixed-assets/${ids.aFixedAsset}/disposal`, params: p({ id: () => ids.aFixedAsset }), body: () => ({ disposalDate: '2026-06-30', kind: 'scrap', dryRun: true }) },
+  { label: 'cancel fixed asset disposal', route: 'fixedAssetDisposal', method: 'DELETE', path: () => `/api/fixed-assets/${ids.aFixedAsset}/disposal`, params: p({ id: () => ids.aFixedAsset }) },
   { label: 'record depreciation', route: 'depreciationRecords', method: 'POST', path: () => `/api/fixed-assets/${ids.aFixedAsset}/depreciation`, params: p({ id: () => ids.aFixedAsset }), body: () => ({ fiscalYearId: ids.aFy, periodType: 'year', amount: 350 }) },
   { label: 'link depreciation entry', route: 'depreciationRecord', method: 'PATCH', path: () => `/api/fixed-assets/${ids.aFixedAsset}/depreciation/${ids.aDepreciation}`, params: p({ id: () => ids.aFixedAsset, entryId: () => ids.aDepreciation }), body: () => ({ accountingEntryId: null }) },
   { label: 'delete depreciation record', route: 'depreciationRecord', method: 'DELETE', path: () => `/api/fixed-assets/${ids.aFixedAsset}/depreciation/${ids.aDepreciation}`, params: p({ id: () => ids.aFixedAsset, entryId: () => ids.aDepreciation }) },

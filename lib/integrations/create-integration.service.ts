@@ -16,9 +16,25 @@ import { IntegrationFeature } from '@/lib/integrations/types'
 import { INTEGRATION_SELECT, type IntegrationView } from '@/lib/integrations/list-integrations.service'
 
 /** Providers whose credentials are typed in Kledg (Revolut goes through OAuth). */
-export const TypedCredentialsProvider = z.enum(['QONTO', 'PONTO'], {
-  message: 'Fournisseur non pris en charge : choisissez Qonto ou Ponto.',
+export const TypedCredentialsProvider = z.enum(['QONTO', 'PONTO', 'STRIPE'], {
+  message: 'Fournisseur non pris en charge : choisissez Qonto, Ponto ou Stripe.',
 })
+
+/**
+ * Settings of a Stripe connection, kept on Integration.config: the account
+ * of the Stripe balance (517 "Autres organismes financiers" by default, or
+ * 467 "Divers comptes débiteurs", lib/banking/stripe-setup.service.ts) and
+ * the granularity of its lines (per payment by default, or per automatic
+ * payout, lib/banking/providers/stripe/map.ts). Both are set once: changing
+ * the granularity of a connection with lines would book them twice.
+ */
+export const StripeConnectionConfig = z.object({
+  balanceAccount: z.enum(['517', '467'], { message: 'Choisissez le compte du solde Stripe : 517 ou 467.' }).default('517'),
+  granularity: z
+    .enum(['payment', 'payout'], { message: 'Choisissez le détail des opérations Stripe : par paiement ou par virement.' })
+    .default('payment'),
+})
+export type StripeConnectionConfig = z.infer<typeof StripeConnectionConfig>
 
 /** Credentials typed by the user (Qonto: login, secretKey; Ponto: clientId, clientSecret). */
 export const TypedCredentials = z.record(z.string(), z.string().max(500, '500 caractères au maximum'), {
@@ -35,6 +51,8 @@ export const CreateIntegrationSchema = z.object({
   name: optionalText(100),
   credentials: TypedCredentials,
   features: IntegrationFeatures.optional(),
+  /** Stripe only: settings of the connection. */
+  config: StripeConnectionConfig.optional(),
 })
 export type CreateIntegrationInput = z.infer<typeof CreateIntegrationSchema>
 
@@ -66,6 +84,7 @@ export async function createIntegration(
         credentials: storedCredentials as Prisma.InputJsonValue,
         credentialsEncrypted: hasSecret,
         status: 'active',
+        ...(provider === 'STRIPE' ? { config: StripeConnectionConfig.parse(input.config ?? {}) } : {}),
         featureConfigs: { create: features.map((feature) => ({ feature, enabled: true })) },
       },
       select: INTEGRATION_SELECT,

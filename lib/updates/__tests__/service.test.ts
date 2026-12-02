@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ActiveConnection } from '../connection'
 import {
+  actionsSettingsLinks,
   findUpdateBranch,
   findUpdatePull,
   getChannel,
   installUpdateBranch,
   mergeUpdatePull,
   mergeUpstream,
+  pendingDeployment,
   prepareUpdate,
   setChannel,
   setRetryDelay,
@@ -276,6 +278,7 @@ describe('update prepared without its pull request', () => {
         },
       },
       'GET /repos/acme/compta/deployments': { body: [] },
+      'GET /repos/acme/compta': { body: { owner: { login: 'acme', type: 'Organization' } } },
     })
     expect(await findUpdateBranch(copy)).toEqual({
       headSha: SHA,
@@ -283,7 +286,16 @@ describe('update prepared without its pull request', () => {
       url: 'https://github.com/acme/compta/compare/main...kledg-update',
       migrations: ['20261218090000_e_invoice_import'],
       preview: { url: null, state: null },
+      settings: {
+        organization: { name: 'acme', url: 'https://github.com/organizations/acme/settings/actions' },
+        repositoryUrl: 'https://github.com/acme/compta/settings/actions',
+      },
     })
+  })
+
+  it('links a personal account to the repository settings only', async () => {
+    fakeGitHub({ 'GET /repos/acme/compta': { body: { owner: { login: 'acme', type: 'User' } } } })
+    expect(await actionsSettingsLinks(copy)).toEqual({ organization: null, repositoryUrl: 'https://github.com/acme/compta/settings/actions' })
   })
 
   it('finds nothing without the branch, or when it brings nothing', async () => {
@@ -323,5 +335,43 @@ describe('update prepared without its pull request', () => {
       'PUT /repos/acme/compta/pulls/9/merge': { body: { merged: true, sha: MERGED } },
     })
     expect(await installUpdateBranch(copy, SHA)).toEqual({ sha: MERGED })
+  })
+})
+
+describe('deployment of the default branch (shown after a reload)', () => {
+  const HEAD = 'GET /repos/acme/compta/commits/main'
+  const head = (minutesAgo: number) => ({ body: { sha: MERGED, commit: { committer: { date: new Date(Date.now() - minutesAgo * 60_000).toISOString() } } } })
+  const deployed = (state: string | null) => ({
+    'GET /repos/acme/compta/deployments': { body: state === null ? [] : [{ id: 5 }] },
+    'GET /repos/acme/compta/deployments/5/statuses': { body: state ? [{ state }] : [] },
+  })
+
+  it('reports the head the host is building, or failed to build', async () => {
+    fakeGitHub({ [HEAD]: head(30), ...deployed('in_progress') })
+    expect(await pendingDeployment(copy, 'old0000')).toEqual({ sha: MERGED, state: 'building' })
+    fakeGitHub({ [HEAD]: head(30), ...deployed('failure') })
+    expect(await pendingDeployment(copy, 'old0000')).toEqual({ sha: MERGED, state: 'failed' })
+  })
+
+  it('counts a fresh head without any deployment yet as building, an old one as nothing', async () => {
+    fakeGitHub({ [HEAD]: head(1), ...deployed(null) })
+    expect(await pendingDeployment(copy, 'old0000')).toEqual({ sha: MERGED, state: 'building' })
+    fakeGitHub({ [HEAD]: head(30), ...deployed(null) })
+    expect(await pendingDeployment(copy, 'old0000')).toBeNull()
+    // Without the Deployments permission: the fresh head still counts
+    fakeGitHub({ [HEAD]: head(1), 'GET /repos/acme/compta/deployments': { status: 403, body: {} } })
+    expect(await pendingDeployment(copy, 'old0000')).toEqual({ sha: MERGED, state: 'building' })
+  })
+
+  it('reports nothing once the head runs (short commit too), or when the running commit is unknown', async () => {
+    const fake = fakeGitHub({ [HEAD]: head(1), ...deployed('success') })
+    expect(await pendingDeployment(copy, MERGED.slice(0, 7))).toBeNull()
+    expect(await pendingDeployment(copy, MERGED)).toBeNull()
+    fakeGitHub({ [HEAD]: head(30), ...deployed('success') })
+    expect(await pendingDeployment(copy, 'old0000')).toBeNull()
+    const none = fakeGitHub({})
+    expect(await pendingDeployment(copy, null)).toBeNull()
+    expect(none.calls).toHaveLength(0)
+    expect(fake.calls.length).toBeGreaterThan(0)
   })
 })

@@ -34,12 +34,13 @@ import { calendarDayOf } from '@/lib/utils/date'
 import { parseCents } from '@/lib/utils/money'
 import { RECEIPT_FILE_MESSAGES, RECEIPT_MAX_BYTES, checkReceiptFile, receiptFileName, type ReceiptContentType } from './file-type'
 import { configuredStorageDriver } from '@/lib/storage'
+import type { ReceiptReadFrom } from './read/guess'
 import { deleteUnreferencedReceiptFiles, discardObject, putReceiptObject, receiptFileData, type PendingObject } from './receipt-file-store'
 
 export const STAGED_RECEIPT_TTL_DAYS = 30
 const DAY_MS = 86_400_000
 
-export const RECEIPT_SOURCES = ['view', 'file_param', 'base64', 'app'] as const
+export const RECEIPT_SOURCES = ['view', 'file_param', 'base64', 'app', 'email'] as const
 export type ReceiptSource = (typeof RECEIPT_SOURCES)[number]
 
 export type StagedReceiptStatus = 'staged' | 'attached' | 'expense' | 'discarded'
@@ -52,6 +53,13 @@ export interface StagedReceiptActor {
   /** banking:reconcile or expenses:validate in the company: every staged receipt of the company. */
   seesAll: boolean
 }
+
+/**
+ * The receipt email address (lib/receipts/inbound): no member uploads, so
+ * the receipt has no uploader and only the members who file everyone's see
+ * it; its uploads count in the company's limit of emailed receipts.
+ */
+export const EMAIL_ACTOR: StagedReceiptActor = { userId: 'receipt-email', seesAll: true }
 
 /** A VAT amount read on the receipt, in cents, with its rate in basis points (2000 = 20 %). */
 export interface ReceiptVatLine {
@@ -78,6 +86,10 @@ export interface StagedReceiptView {
     vatLines: ReceiptVatLine[]
     paymentHint: string | null
   }
+  /** Where Kledg read the fields, while they wait for the user's confirmation (lib/receipts/read); null once confirmed. */
+  fieldsReadFrom: ReceiptReadFrom | null
+  /** The transaction found after a bank sync, to attach on the user's click (suggest-receipts.service.ts). */
+  suggestedTransactionId: string | null
   bankTransactionId: string | null
   expenseReportId: string | null
   /** The file is still kept by Kledg (false once sent to Qonto or discarded). */
@@ -101,6 +113,8 @@ export const STAGED_SELECT = {
   merchantName: true,
   vatLines: true,
   paymentHint: true,
+  fieldsReadFrom: true,
+  suggestedTransactionId: true,
   bankTransactionId: true,
   attachmentId: true,
   expenseReportId: true,
@@ -139,6 +153,8 @@ export function stagedReceiptView(row: StagedReceiptRow): StagedReceiptView {
       vatLines: vatLinesOf(row.vatLines),
       paymentHint: row.paymentHint,
     },
+    fieldsReadFrom: (row.fieldsReadFrom as ReceiptReadFrom | null) ?? null,
+    suggestedTransactionId: row.suggestedTransactionId,
     bankTransactionId: row.bankTransactionId,
     expenseReportId: row.expenseReportId,
     hasFile: row.fileId !== null,
@@ -209,7 +225,8 @@ async function stageInTransaction(
       file = await tx.receiptFile.create({ data: { companyId, sha256, contentType, size, ...receiptFileData(input.bytes, pending) }, select: { id: true } })
       usedObject = pending !== null
     }
-    const data = { fileId: file.id, fileName, contentType, size, source: input.source, status: 'staged', uploadedById: actor.userId, expiresAt }
+    const uploadedById = input.source === 'email' ? null : actor.userId
+    const data = { fileId: file.id, fileName, contentType, size, source: input.source, status: 'staged', uploadedById, expiresAt }
     const row = existing
       ? // A discarded receipt sent again starts over, without the fields read before.
         await tx.stagedReceipt.update({
@@ -239,7 +256,8 @@ export async function stageReceipt(
   input: StageReceiptInput,
   now: Date = new Date(),
 ): Promise<{ receipt: StagedReceiptView; duplicate: boolean }> {
-  await enforceRateLimit('receipt-upload', actor.userId)
+  if (input.source === 'email') await enforceRateLimit('receipt-email', companyId)
+  else await enforceRateLimit('receipt-upload', actor.userId)
   const check = checkReceiptFile(input.bytes)
   if (!check.ok) throw new ValidationError(check.message)
   const contentType: ReceiptContentType = check.contentType

@@ -1,5 +1,6 @@
 /**
- * Builds the adapter of an integration from its decrypted credentials.
+ * Builds the adapter of an integration from its decrypted credentials, and
+ * its settings (Integration.config: Stripe's granularity).
  */
 
 import { ValidationError } from '@/lib/accounting/errors'
@@ -8,11 +9,12 @@ import { QontoProvider } from './qonto'
 import { getRevolutUrls, type RevolutEnvironment } from './revolut/config'
 import { issuerFromRedirectUri } from './revolut/jwt'
 import { RevolutProvider } from './revolut/provider'
+import { StripeProvider } from './stripe/provider'
 import type { BankProvider, BankProviderId } from './types'
 
 export type { BankProvider, BankProviderId } from './types'
 
-export const BANK_PROVIDERS: readonly BankProviderId[] = ['QONTO', 'REVOLUT', 'PONTO']
+export const BANK_PROVIDERS: readonly BankProviderId[] = ['QONTO', 'REVOLUT', 'PONTO', 'STRIPE']
 
 export function isBankProvider(value: unknown): value is BankProviderId {
   return typeof value === 'string' && (BANK_PROVIDERS as readonly string[]).includes(value)
@@ -30,11 +32,16 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 export function createBankProvider(
   provider: string,
   credentials: Record<string, unknown>,
-  options: { fetch?: typeof fetch } = {},
+  options: { fetch?: typeof fetch; config?: unknown } = {},
 ): BankProvider {
   switch (provider) {
     case 'QONTO':
       return new QontoProvider({ login: str(credentials.login), secretKey: str(credentials.secretKey) })
+    case 'STRIPE':
+      return new StripeProvider(
+        { secretKey: str(credentials.secretKey) },
+        { fetch: options.fetch, granularity: (options.config as { granularity?: unknown } | null)?.granularity === 'payout' ? 'payout' : 'payment' },
+      )
     case 'PONTO':
       return new PontoProvider({
         clientId: str(credentials.clientId),

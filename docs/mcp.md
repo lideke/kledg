@@ -1,6 +1,6 @@
 # Serveur MCP : connecter Claude ou ChatGPT
 
-Le guide d'utilisation (connecter Claude, ChatGPT ou Claude Code, choisir l'accès et les sociétés, mode d'exécution, approuver une action, révoquer, Proposer avec l'IA, parcours guidés) est sur le site : [Connecter Claude ou ChatGPT](https://www.kledg.com/fr/docs/connecter-claude-ou-chatgpt). Cette page décrit le fonctionnement technique : autorisations OAuth, portées, outils et leurs conventions, actions en attente, journal d'audit, prompts, couverture et inventaire de l'API.
+Le guide d'utilisation (connecter Claude, ChatGPT ou Claude Code, choisir l'accès et les sociétés, mode d'exécution, approuver une action, révoquer, Proposer avec l'IA, parcours guidés) est sur le site : [Connecter Claude ou ChatGPT](https://www.kledg.com/fr/docs/assistant-ia/connecter-claude-ou-chatgpt). Cette page décrit le fonctionnement technique : autorisations OAuth, portées, outils et leurs conventions, actions en attente, journal d'audit, prompts, couverture et inventaire de l'API.
 
 Chaque instance Kledg expose un serveur [MCP](https://modelcontextprotocol.io) sur `https://votre-instance/api/mcp`. Votre assistant peut alors lire votre comptabilité et proposer des écritures, sans que vos données ne transitent par un service tiers autre que l'assistant que vous choisissez.
 
@@ -322,6 +322,7 @@ L'assistant agit comme vous, dans la limite de votre rôle dans chaque société
 | `auto_letter_account` | Lettrage automatique d'un compte de tiers (toutes les propositions) | `entries:update` | Oui |
 | `manage_fixed_asset` | Modifier une immobilisation, la supprimer avec ses brouillons de dotation | `ledger:manage` | Oui (suppression) |
 | `manage_depreciation_record` | Comptabiliser un amortissement en écriture **validée**, ou supprimer l'enregistrement | `entries:create` et `entries:validate` (comptabiliser), `entries:delete` (supprimer) | Oui |
+| `record_fixed_asset_disposal` | Enregistrer la sortie d'une immobilisation (cession, mise au rebut, destruction) : plus ou moins-value, court ou long terme, écriture de sortie en **brouillon** ; ou annuler la sortie | `ledger:manage` et `entries:create` (enregistrer), `entries:delete` (annuler) | Oui |
 | `create_company` | Créer une société comme l'assistant de création (identité, siège, premier exercice, régimes, capital et associés ; Kledg crée les membres, les journaux, l'exercice et le plan comptable), avec le crochet de l'instance ; seulement par une connexion autorisée sur toutes vos sociétés | politique de création des sociétés de l'instance (administrateurs de l'instance par défaut) | Oui |
 | `archive_company` | Archiver une société : lecture seule, masquée des listes, livres conservés ; administrateurs de l'instance seulement, comme la page | administrateur de l'instance | Oui |
 | `restore_company` | Restaurer une société archivée ; administrateurs de l'instance seulement | administrateur de l'instance | Oui |
@@ -435,7 +436,7 @@ Ce que l'assistant peut faire de chaque fonctionnalité récente (L : lecture, `
 | Liasse fiscale ([liasse fiscale](liasse-fiscale.md)) | `get_liasse_fiscale`, `export_report` (liasse en PDF ou CSV) | | | Déposer la liasse (espace professionnel ou partenaire EDI) |
 | Banque et rapprochement | `list_bank_transactions`, `get_bank_sync_status`, `get_transaction_details`, `simulate_rule`, `list_rule_templates`, `get_qonto_statements`, `list_qonto_receipts`, `get_file` | `create_draft_entry` | `list_bank_accounts`, `sync_bank`, `sync_bank_data`, `import_statement`, `reconcile_transaction`, `bulk_reconcile`, `run_rules`, `manage_bank_accounts`, `delete_bank_transactions`, `duplicate_rule`, `add_rule_from_template`, `copy_rules_from_company`... | Connecter une banque |
 | Écritures, plan comptable, journaux, exercices | `list_entries`, `get_entry`, `get_ledger_report`, `search_accounts`, `list_journals`, `list_fiscal_years` | `create_draft_entry`, `duplicate_entry`, `prepare_opening_balances` | `update_draft_entry`, `validate_entries`, `reverse_entry`, `delete_draft_entry`, `create_account`, `manage_accounts`, `create_journal`, `manage_journals`, `manage_fiscal_years`, `import_accounting_file` | Exports Excel du journal |
-| Immobilisations | `list_fixed_assets` | `save_depreciation_record` | `create_fixed_asset`, `manage_fixed_asset`, `manage_depreciation_record`, `generate_depreciation` | |
+| Immobilisations | `list_fixed_assets` | `save_depreciation_record` | `create_fixed_asset`, `manage_fixed_asset`, `manage_depreciation_record`, `record_fixed_asset_disposal`, `generate_depreciation` | |
 | Paramètres de la société, membres, mise en page des états | `get_company_settings`, `get_statement_layout` | | `update_company_settings`, `manage_company_records`, `manage_statement_layout`, `manage_members` (ajout et changement de rôle : administrateurs de l'instance), `manage_invitations` | Suppression définitive de société |
 | Création, archivage et restauration de société | `list_companies` (`includeArchived`), `lookup_siren` | | `create_company`, `archive_company`, `restore_company` | Suppression définitive |
 | Signaler un problème, proposer une idée ([signaler un problème](signaler-un-probleme.md)) | `prepare_feedback` | | | Envoyer l'issue (depuis le compte GitHub de l'utilisateur) |
@@ -448,16 +449,16 @@ Niveaux : L, lecture (`kledg:read`) ; B, brouillons (`kledg:write`) ; CT, con
 
 | | Gestionnaires | Couverts par un outil | Exclus |
 | --- | --- | --- | --- |
-| Qui modifient des données (POST, PUT, PATCH, DELETE) | 237 | 195 | 42 |
-| Lectures (GET) | 184 | 155 | 29 |
-| Total | 421 | 350 | 71 |
+| Qui modifient des données (POST, PUT, PATCH, DELETE) | 245 | 195 | 50 |
+| Lectures (GET) | 188 | 155 | 33 |
+| Total | 433 | 350 | 83 |
 
 ### Exclusions
 
 | Exclusion | Raison | Gestionnaires (dont écritures) |
 | --- | --- | --- |
 | Authentification | Authentification du navigateur (Better Auth : connexion, sessions, fournisseur OAuth) ; un assistant se connecte par OAuth ou par clé API. | 2 (1) |
-| Compte personnel | Compte personnel de l'utilisateur (identité, mot de passe, sessions, préférences d'affichage) ; un assistant n'agit jamais sur l'identité ni la sécurité du compte. | 12 (9) |
+| Compte personnel | Compte personnel de l'utilisateur (identité, mot de passe, sessions, préférences d'affichage et e-mails) ; un assistant n'agit jamais sur l'identité ni la sécurité du compte. | 14 (10) |
 | Accès des assistants | Accès des assistants (clés API, autorisations, mode d'exécution) ; un assistant ne peut pas modifier ses propres droits. | 4 (3) |
 | Approbation des actions IA | Approbation des actions IA, réservée à la session et au mot de passe de l'utilisateur dans Kledg (mode validation) ; un assistant ne peut pas approuver. | 2 (1) |
 | Serveur MCP | Le serveur MCP lui-même. | 3 (2) |
@@ -468,6 +469,9 @@ Niveaux : L, lecture (`kledg:read`) ; B, brouillons (`kledg:write`) ; CT, con
 | Connexion d'une banque | Connexion d'une banque et identifiants des prestataires (consentement et authentification forte à la banque, secrets) ; restent dans l'interface. | 16 (11) |
 | Documents de l'approbation | Documents de l'approbation des comptes, générés et signés dans Kledg (voir « Ce que le serveur ne fait pas »). | 1 (0) |
 | Factures de frais de gestion | Génération des factures de frais de gestion, décision du mainteneur du 2026-10-04 (voir « Ce que le serveur ne fait pas »). | 1 (1) |
+| E-mails entrants | Webhook du fournisseur d'e-mails entrants (adresse des justificatifs), authentifié par sa signature, jamais appelé par un utilisateur. | 1 (1) |
+| Boîte e-mail des justificatifs | Boîte e-mail relevée pour les justificatifs (serveur, identifiant, mot de passe ou compte Google ou Microsoft) ; ses identifiants restent dans l'interface, comme ceux d'une banque. | 7 (5) |
+| Adresse des justificatifs | Adresse e-mail des justificatifs de la société : qui la connaît peut envoyer des justificatifs, elle reste dans l'interface. | 2 (1) |
 | Aides de l'interface | Préférence ou aide de l'interface (tableau de bord, menu latéral, liste de démarrage, compteurs, aides de saisie), sans donnée comptable qu'un autre outil ne donne pas. | 11 (4) |
 
 ### Table des routes
@@ -478,6 +482,8 @@ Niveaux : L, lecture (`kledg:read`) ; B, brouillons (`kledg:write`) ; CT, con
 | `PUT /api/account/appearance` | session | Exclu : compte personnel |
 | `GET /api/account/display-mode` | session | Exclu : compte personnel |
 | `PUT /api/account/display-mode` | session | Exclu : compte personnel |
+| `GET /api/account/notifications` | session | Exclu : compte personnel |
+| `PUT /api/account/notifications` | session | Exclu : compte personnel |
 | `POST /api/account/email` | session | Exclu : compte personnel |
 | `POST /api/account/password` | session | Exclu : compte personnel |
 | `PATCH /api/account/profile` | session | Exclu : compte personnel |
@@ -727,6 +733,8 @@ Niveaux : L, lecture (`kledg:read`) ; B, brouillons (`kledg:write`) ; CT, con
 | `GET /api/fixed-assets/[id]` | entries:read | `list_fixed_assets` (L) |
 | `PATCH /api/fixed-assets/[id]` | ledger:manage | `manage_fixed_asset` (CT) |
 | `DELETE /api/fixed-assets/[id]` | ledger:manage | `manage_fixed_asset` (CT) |
+| `POST /api/fixed-assets/[id]/disposal` | ledger:manage, entries:create | `record_fixed_asset_disposal` (CT) |
+| `DELETE /api/fixed-assets/[id]/disposal` | ledger:manage, entries:delete | `record_fixed_asset_disposal` (CT) |
 | `GET /api/fixed-assets` | entries:read | `list_fixed_assets` (L) |
 | `POST /api/fixed-assets` | ledger:manage | `create_fixed_asset` (CT) |
 | `GET /api/fixed-assets/stats` | entries:read | `list_fixed_assets` (L) |
@@ -747,6 +755,7 @@ Niveaux : L, lecture (`kledg:read`) ; B, brouillons (`kledg:write`) ; CT, con
 | `GET /api/group/tax` | reports:read | `simulate_tax_integration` (L) |
 | `GET /api/group/simple-home` | reports:read | `get_group_view`, `get_group_treasury`, `get_group_deadlines`, `get_group_alerts` (L) ; les mêmes chiffres en mots simples |
 | `GET /api/health` | aucun (voir exclusion) | Exclu : disponibilité |
+| `POST /api/inbound-email/[provider]` | aucun (voir exclusion) | Exclu : e-mails entrants |
 | `POST /api/import/preview-fiscal-years` | entries:read | `import_accounting_file` (CT) ; Aperçu (dryRun) de l'import. |
 | `POST /api/import` | entries:create, ledger:manage | `import_accounting_file` (CT) |
 | `POST /api/instance/test-email` | administrateur de l’instance | Exclu : administration de l'instance |
@@ -838,6 +847,15 @@ Niveaux : L, lecture (`kledg:read`) ; B, brouillons (`kledg:write`) ; CT, con
 | `GET /api/reports/journal` | reports:read | `get_ledger_report` (L) |
 | `GET /api/reports/tiers-flows` | reports:read | `get_tiers_flows` (L) |
 | `GET /api/reports/trial-balance` | reports:read | `get_trial_balance` (L) |
+| `GET /api/receipts/inbox` | banking:reconcile | Exclu : adresse des justificatifs |
+| `POST /api/receipts/inbox` | settings:update | Exclu : adresse des justificatifs |
+| `GET /api/receipts/mailbox` | banking:reconcile | Exclu : boîte e-mail des justificatifs |
+| `PUT /api/receipts/mailbox` | settings:update | Exclu : boîte e-mail des justificatifs |
+| `DELETE /api/receipts/mailbox` | settings:update | Exclu : boîte e-mail des justificatifs |
+| `POST /api/receipts/mailbox/folders` | settings:update | Exclu : boîte e-mail des justificatifs |
+| `POST /api/receipts/mailbox/oauth` | settings:update | Exclu : boîte e-mail des justificatifs |
+| `GET /api/receipts/mailbox/oauth/callback` | settings:update | Exclu : boîte e-mail des justificatifs |
+| `POST /api/receipts/mailbox/read` | banking:reconcile | Exclu : boîte e-mail des justificatifs |
 | `GET /api/receipts/staged` | expenses:submit | Exclu : aides de l'interface |
 | `POST /api/receipts/staged` | expenses:submit | `stage_receipt` (B) |
 | `DELETE /api/receipts/staged/[id]` | expenses:submit | `file_receipt` (B) ; Action discard. |

@@ -2,7 +2,7 @@
 
 Kledg est conçu pour être déployé par chaque organisation sur sa propre infrastructure. Le chemin recommandé est **Vercel + Neon + Resend** : tout tient dans les offres gratuites pour démarrer, sans serveur à administrer.
 
-Les guides pas à pas sont sur le site : [Installer Kledg](https://www.kledg.com/fr/docs/installer-kledg), [Choisir son hébergement](https://www.kledg.com/fr/docs/choisir-son-hebergement), [Mettre à jour Kledg](https://www.kledg.com/fr/docs/mettre-a-jour-kledg). Cette page donne la référence technique de chaque hébergement.
+Les guides pas à pas sont sur le site : [Installer Kledg](https://www.kledg.com/fr/docs/demarrer/installer-kledg), [Choisir son hébergement](https://www.kledg.com/fr/docs/auto-hebergement/choisir-son-hebergement), [Mettre à jour Kledg](https://www.kledg.com/fr/docs/auto-hebergement/mettre-a-jour-kledg). Cette page donne la référence technique de chaque hébergement.
 
 ## Ce dont vous avez besoin
 
@@ -43,7 +43,7 @@ Quel que soit l'hébergeur, il vous faut les variables de [configuration.md](con
 
 ### Domaine personnalisé
 
-Ajoutez votre domaine dans les paramètres du projet Vercel, puis définissez `BETTER_AUTH_URL=https://compta.votre-domaine.fr`. Sans cette variable, Kledg utilise l'URL de production Vercel. Guide pas à pas : [Utiliser son propre domaine](https://www.kledg.com/fr/docs/utiliser-son-propre-domaine).
+Ajoutez votre domaine dans les paramètres du projet Vercel, puis définissez `BETTER_AUTH_URL=https://compta.votre-domaine.fr`. Sans cette variable, Kledg utilise l'URL de production Vercel. Guide pas à pas : [Utiliser son propre domaine](https://www.kledg.com/fr/docs/auto-hebergement/utiliser-son-propre-domaine).
 
 ### Assistants IA
 
@@ -55,7 +55,7 @@ Kledg n'appelle aucun modèle d'IA lui-même. Votre assistant (Claude, ChatGPT, 
 2. Créez une clé API avec la permission « Sending access ».
 3. Définissez `RESEND_API_KEY` et `EMAIL_FROM="Kledg <compta@mail.votre-domaine.fr>"`.
 
-Sans Resend, Kledg reste utilisable : les emails sont écrits dans les logs du serveur et l'ajout d'un membre affiche un mot de passe temporaire à lui transmettre. En revanche, un utilisateur ne peut pas changer son adresse email depuis son profil, car la nouvelle adresse doit être confirmée par un lien envoyé par email. Un administrateur de l'instance peut changer sa propre adresse, après avoir saisi son mot de passe, et celle des autres comptes depuis Paramètres, Instance, Utilisateurs (menu de la ligne, « Changer l'adresse email ») : aucun lien de confirmation n'est envoyé, la personne se connecte aussitôt avec la nouvelle adresse. Guide : [Changer son adresse email](https://www.kledg.com/fr/docs/changer-son-adresse-email).
+Sans Resend, Kledg reste utilisable : les emails sont écrits dans les logs du serveur et l'ajout d'un membre affiche un mot de passe temporaire à lui transmettre. En revanche, un utilisateur ne peut pas changer son adresse email depuis son profil, car la nouvelle adresse doit être confirmée par un lien envoyé par email. Un administrateur de l'instance peut changer sa propre adresse, après avoir saisi son mot de passe, et celle des autres comptes depuis Paramètres, Instance, Utilisateurs (menu de la ligne, « Changer l'adresse email ») : aucun lien de confirmation n'est envoyé, la personne se connecte aussitôt avec la nouvelle adresse. Guide : [Changer son adresse email](https://www.kledg.com/fr/docs/auto-hebergement/changer-son-adresse-email).
 
 ## Railway
 
@@ -408,7 +408,7 @@ Créez la variable de dépôt `KLEDG_UPDATES` (*Settings, Secrets and variables,
 
 Vous pouvez aussi le lancer à la main : onglet **Actions** de votre dépôt, **Update from Kledg**, **Run workflow**.
 
-Si GitHub refuse que les Actions ouvrent des pull requests (réglage *Settings, Actions, General, Allow GitHub Actions to create and approve pull requests*, au niveau du dépôt ou de l'organisation), le workflow pousse quand même la branche `kledg-update` et affiche le lien pour ouvrir la pull request en un clic. La page **Mises à jour** reconnaît ce cas (`GET /api/updates/github` renvoie `branch` : la branche en avance sur la branche par défaut sans pull request ouverte, `findUpdateBranch`) et l'installe : elle ouvre la pull request avec le jeton connecté (permission *Pull requests*), puis la fusionne si la branche est toujours sur le commit confirmé (`POST /api/updates/install`, mode `branch`, `installUpdateBranch`). Activez le réglage pour recevoir aussi la pull request hebdomadaire sans passer par la page.
+Si GitHub refuse que les Actions ouvrent des pull requests (réglage *Settings, Actions, General, Allow GitHub Actions to create and approve pull requests*, au niveau du dépôt ou de l'organisation), le workflow pousse quand même la branche `kledg-update` et affiche le lien pour ouvrir la pull request en un clic. La page **Mises à jour** reconnaît ce cas (`GET /api/updates/github` renvoie `branch` : la branche en avance sur la branche par défaut sans pull request ouverte, `findUpdateBranch`) et l'installe : elle ouvre la pull request avec le jeton connecté (permission *Pull requests*), puis la fusionne si la branche est toujours sur le commit confirmé (`POST /api/updates/install`, mode `branch`, `installUpdateBranch`). Dans ce cas, la page affiche aussi où activer le réglage (`branch.settings`, `actionsSettingsLinks`) : la page Actions de l'organisation quand le dépôt appartient à une organisation (la case du dépôt reste grisée tant que l'organisation ne l'autorise pas, et seuls ses propriétaires peuvent la cocher), puis celle du dépôt. Le type du propriétaire vient de `GET /repos/{owner}/{repo}` (permission *Metadata*) ; GitHub ne permet pas de lire le réglage lui-même sans la permission *Administration*, que Kledg ne demande pas, d'où la formulation prudente. Activez le réglage pour recevoir aussi la pull request hebdomadaire sans passer par la page.
 
 ### Forker plutôt que copier
 
@@ -440,7 +440,7 @@ Installer :
 - **Android (Chrome, Edge)** et **ordinateur (Chrome, Edge)** : menu du compte (en bas de la barre latérale), **Installer l'application**. L'entrée n'apparaît que lorsque le navigateur propose l'installation (HTTPS, application pas encore installée).
 - **iPhone et iPad (Safari)** : bouton **Partager**, puis **Sur l'écran d'accueil**. Le menu **Aide** de l'en-tête le rappelle.
 
-Ce que l'application garde sur l'appareil : la page hors ligne, les icônes et les fichiers de construction (JavaScript, CSS, polices), jamais une page connectée, une réponse de l'API ou une donnée comptable. Les pages viennent toujours du serveur : hors ligne, Kledg n'affiche que la page « Vous êtes hors ligne ». Après un déploiement, un message « Nouvelle version disponible » propose de recharger.
+Ce que l'application garde sur l'appareil : la page hors ligne, les icônes et les fichiers de construction (JavaScript, CSS, polices), jamais une page connectée, une réponse de l'API ou une donnée comptable. Seule exception, les fichiers partagés vers Kledg depuis une autre application (voir [justificatifs-photo.md](justificatifs-photo.md#partage-depuis-le-téléphone)) attendent sur l'appareil que l'utilisateur choisisse la société, puis sont effacés. Les pages viennent toujours du serveur : hors ligne, Kledg n'affiche que la page « Vous êtes hors ligne ». Après un déploiement, un message « Nouvelle version disponible » propose de recharger.
 
 En cas de problème avec le service worker, définissez `NEXT_PUBLIC_DISABLE_SW=true`, reconstruisez et redéployez : chaque navigateur le désinscrit et supprime ses caches à sa visite suivante.
 

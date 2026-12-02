@@ -235,6 +235,33 @@ checks that the role is not a superuser, has no `BYPASSRLS`, does not own
 the tables and that the policies are switched on, and refuses every query
 otherwise.
 
+### Guard bypasses
+
+The ledger guards (closed fiscal years, period locks, ledger references,
+the deletion of a company with books, the seals) have two transaction
+settings for maintenance: `kledg.closed_year_bypass` and
+`kledg.company_purge`. Any role can set them with `set_config`, so they
+count only when the connected role (`session_user`) owns the ledger tables
+or is a superuser (`kledg_maintenance_role()`, migration
+`20261224090000_company_purge_function`, #161): the migrations and a
+maintenance session with the owner's connection.
+
+The application deletes companies with their books through
+`kledg_purge_companies(ids)` only (`purgeCompaniesInTx`,
+`lib/companies/purge-companies.ts`). This `SECURITY DEFINER` function:
+
+1. deletes only the companies the transaction's context may delete (the
+   delete policy of `companies`), all or none (`KLEDG_PURGE_REFUSED`);
+2. marks its transaction in `kledg_purge_marks`, a table only the owner
+   reads or writes, and the guards let that deletion through;
+3. removes the mark before returning, so the guards hold again for the rest
+   of the transaction.
+
+An install that connects as the owner (`KLEDG_RLS=off`, the default) keeps
+one role for everything: the settings still work there, and nothing
+separates the application from maintenance. Tested by
+`lib/rls/__tests__/company-purge.db.test.ts`.
+
 ## Roles
 
 | Role | Used by | Rights |
@@ -266,6 +293,9 @@ transactions, and Better Auth (which goes through the same Prisma client).
 | Secret rotation (`lib/crypto/reencrypt.ts`, at server start) | `system`, reason `secret-rotation`, only while an older auth secret is configured: the sealed credentials of every company (bank connections, integrations, GitHub token) are read and sealed again with the current key, under an advisory lock; also the count of values still in the legacy format (`countLegacySecrets`: at server start, on the Configuration page of instance administrators and in `pnpm secrets:reencrypt`), which reads the format only |
 | Invitation page (`lib/rbac/company-invitations.service.ts`) | `system`, reason `invitation-acceptance`: the invitee is not a member yet and may have no session, so the invitation is found by the SHA-256 of the token of its link (an unguessable secret), then, once the accepting account is established (signed in with the invited address, or created from the link), the membership is written (a `member` row, which only unrestricted contexts write) and the invitation closed. Nothing else is read |
 | Receipt storage migration (`lib/receipts/migrate-receipt-storage.service.ts`, `pnpm receipts:migrate-storage` or `KLEDG_STORAGE_MIGRATE=on` at server start) | `system`, reason `storage-migration`: the receipt files of every company that are not on the configured storage driver are read, checked against their SHA-256, written to the configured storage and switched in one conditional update (`receipt_files` only; [configuration.md](configuration.md#stockage-des-justificatifs)) |
+| Receipt email (`lib/receipts/inbound/receive-email.service.ts`, `POST /api/inbound-email/[provider]`, no session) | `system`, reason `receipt-email`: once the provider's signature or basic authentication is checked, the company is found by the token of its receipt address (`companies.receiptInboxToken`, unrestricted read of that one column), then the attachments are staged, read and matched in a system context limited to that company (`companyIds: [companyId]`; [justificatifs-email.md](justificatifs-email.md)) |
+| Receipt mailboxes (`lib/receipts/mailbox/mailbox.service.ts`, nightly with the bank sync) | `system`, reason `cron:bank-sync`: the receipt mailboxes of every company are listed (`integrations` of type `RECEIPTS`), then each one is read in a system context limited to its company (`companyIds: [companyId]`): its attachments are staged, read and matched there ([justificatifs-email.md](justificatifs-email.md#boîte-e-mail)) |
+| Weekly email of missing receipts (`lib/receipts/digest/receipt-digest.service.ts`, Mondays with the bank sync) | `system`, reason `cron:receipt-digest`: the members of every company are listed with their own preferences (`user_preferences`), then each company's missing receipts are read in a system context limited to that company (`companyIds: [companyId]`), and the sending date is written to the recipient's preferences row ([justificatifs-email.md](justificatifs-email.md#récapitulatif-hebdomadaire)) |
 | Update history (`lib/updates/history.ts`, at server start) | `system`, reason `version-history`, only when the running version differs from the last recorded one: reads the instance's `UPDATES_MERGE` audit rows (no company, so only an unrestricted context reads them) to attribute the new version to the administrator who installed it, and writes the `instance_versions` row |
 | Removal of a member, or leaving a company (`lib/rbac/remove-member.service.ts`) | `system`, reason `member-removal`, once the route or MCP tool checked the user's access in their own context; inside the transaction, under an advisory lock of the company's members, [the removal rules](membres-et-invitations.md#retrait-dun-membre) are applied first, then the member rows of the removed user, their sessions' active organization, their grants on the company (`ai_access_grant_companies`), their pending AI actions there (`mcp_pending_actions`) and the open invitations they sent are rows of another user, which only an unrestricted context writes; so is the audit entry, which a member who left could no longer write in their own context |
 | Company creation by a user (`lib/companies/create-company.service.ts`) | `system`, reason `company-creation`, only when the instance policy lets a user who is not an instance administrator create a company (`companyCreationRefusal`, [extension-points.md](extension-points.md#company-creation)): the company has no member yet, and its organization and the creator's membership are writes that only an unrestricted context may do. Kledg's default policy never takes this path |

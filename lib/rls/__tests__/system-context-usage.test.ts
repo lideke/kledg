@@ -32,6 +32,12 @@ const ALLOWED: Record<string, string[]> = {
   'lib/receipts/migrate-receipt-storage.service.ts': ['storage-migration'],
   // Removal of a member, or leaving a company, once the rules were checked in the user's context: another user's membership, grants and pending AI actions.
   'lib/rbac/remove-member.service.ts': ['member-removal'],
+  // A receipt email posted by the inbound email provider, without session: the company found by its address token, then that company only.
+  'lib/receipts/inbound/receive-email.service.ts': ['receipt-email'],
+  // The nightly reading of the receipt mailboxes, after the bank sync: the mailboxes listed, then each company's read in its own context.
+  'lib/receipts/mailbox/mailbox.service.ts': ['cron:bank-sync'],
+  // The weekly email of missing receipts: the members of every company listed, then each company's missing receipts read in its own context.
+  'lib/receipts/digest/receipt-digest.service.ts': ['cron:receipt-digest'],
 }
 
 function files(entry: string): string[] {
