@@ -177,6 +177,14 @@ model Company {
   expenseReports             ExpenseReport[]
   expenseCategoryRules       ExpenseCategoryRule[]
   budgets                    Budget[]
+  analyticAxes               AnalyticAxis[]
+  analyticTags               AnalyticTag[]
+  entryLineAllocations       EntryLineAllocation[]
+  analyticKeys               AnalyticKey[]
+  analyticKeyShares          AnalyticKeyShare[]
+  transactionRuleAnalytics   TransactionRuleAnalytic[]
+  invoiceAnalytics           InvoiceAnalytic[]
+  expenseReportAnalytics     ExpenseReportAnalytic[]
   subscriptionDecisions      SubscriptionDecision[]
   managementFeeConventions   ManagementFeeConvention[]
   managementFeeSubsidiaryOf  ManagementFeeSubsidiary[]
@@ -299,7 +307,7 @@ model FiscalYear {
   accountingEntries        AccountingEntry[]
   ledgerSeals              LedgerSeal[]
   fixedAssetDepreciations  FixedAssetDepreciation[]
-  budget                   Budget?
+  budgets                  Budget[]
   provisionAssessments     ProvisionAssessment[]
   investmentGrantTransfers InvestmentGrantTransfer[]
   accountsApproval         AccountsApproval?
@@ -441,9 +449,10 @@ model EntryLine {
   updatedAt              DateTime  @updatedAt
 
   // Relations
-  accountingEntry AccountingEntry  @relation("AccountingEntryLines", fields: [accountingEntryId, accountingEntryNumber], references: [id, entryNumber], onDelete: Cascade)
-  account         Account          @relation("AccountEntryLines", fields: [accountId, accountFiscalYearId], references: [id, fiscalYearId], onDelete: NoAction)
+  accountingEntry AccountingEntry       @relation("AccountingEntryLines", fields: [accountingEntryId, accountingEntryNumber], references: [id, entryNumber], onDelete: Cascade)
+  account         Account               @relation("AccountEntryLines", fields: [accountId, accountFiscalYearId], references: [id, fiscalYearId], onDelete: NoAction)
   invoicePayments InvoicePayment[]
+  allocations     EntryLineAllocation[]
 
   /// Company of the entry, set by the database (trigger kledg_rls_entry_line_company)
   /// for the row level security policies (docs/rls.md). Never written by the app.
@@ -679,7 +688,9 @@ model TransactionRule {
   company    Company                    @relation(fields: [companyId], references: [id], onDelete: Cascade)
   conditions TransactionRuleCondition[]
   entryLines TransactionRuleEntryLine[]
+  analytics  TransactionRuleAnalytic[]
 
+  @@unique([id, companyId])
   @@index([companyId])
   @@index([enabled])
   @@index([priority])
@@ -723,6 +734,81 @@ model TransactionRuleEntryLine {
   @@index([ruleId])
   @@index([order])
   @@map("transaction_rule_entry_lines")
+}
+
+/// What a rule gives, on one analytic axis, to the class 6 and 7 lines of
+/// the entries it creates: one tag (all of the line) or one key (a split).
+model TransactionRuleAnalytic {
+  id        String  @id @default(cuid())
+  companyId String
+  ruleId    String
+  axisId    String
+  tagId     String?
+  keyId     String?
+
+  company Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  rule    TransactionRule @relation(fields: [ruleId, companyId], references: [id, companyId], onDelete: Cascade)
+  /// A tag, a key or an axis used by a rule cannot be deleted.
+  axis    AnalyticAxis    @relation(fields: [axisId, companyId], references: [id, companyId], onDelete: NoAction)
+  tag     AnalyticTag?    @relation(fields: [tagId, axisId, companyId], references: [id, axisId, companyId], onDelete: NoAction)
+  key     AnalyticKey?    @relation(fields: [keyId, axisId, companyId], references: [id, axisId, companyId], onDelete: NoAction)
+
+  @@unique([ruleId, axisId])
+  @@index([companyId])
+  @@index([axisId, companyId])
+  @@index([tagId, axisId, companyId])
+  @@index([keyId, axisId, companyId])
+  @@map("transaction_rule_analytics")
+}
+
+/// Analytic tags of an invoice (#197 phase 3): per axis, a tag or a key given
+/// to the class 6 and 7 lines of its entry when it is posted.
+model InvoiceAnalytic {
+  id        String  @id @default(cuid())
+  companyId String
+  invoiceId String
+  axisId    String
+  tagId     String?
+  keyId     String?
+
+  company Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice Invoice      @relation(fields: [invoiceId, companyId], references: [id, companyId], onDelete: Cascade)
+  /// A tag, a key or an axis a document uses cannot be deleted.
+  axis    AnalyticAxis @relation(fields: [axisId, companyId], references: [id, companyId], onDelete: NoAction)
+  tag     AnalyticTag? @relation(fields: [tagId, axisId, companyId], references: [id, axisId, companyId], onDelete: NoAction)
+  key     AnalyticKey? @relation(fields: [keyId, axisId, companyId], references: [id, axisId, companyId], onDelete: NoAction)
+
+  @@unique([invoiceId, axisId])
+  @@index([companyId])
+  @@index([invoiceId, companyId])
+  @@index([axisId, companyId])
+  @@index([tagId, axisId, companyId])
+  @@index([keyId, axisId, companyId])
+  @@map("invoice_analytics")
+}
+
+/// Analytic tags of an expense report (#197 phase 3), as InvoiceAnalytic.
+model ExpenseReportAnalytic {
+  id        String  @id @default(cuid())
+  companyId String
+  reportId  String
+  axisId    String
+  tagId     String?
+  keyId     String?
+
+  company Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  report  ExpenseReport @relation(fields: [reportId, companyId], references: [id, companyId], onDelete: Cascade)
+  axis    AnalyticAxis  @relation(fields: [axisId, companyId], references: [id, companyId], onDelete: NoAction)
+  tag     AnalyticTag?  @relation(fields: [tagId, axisId, companyId], references: [id, axisId, companyId], onDelete: NoAction)
+  key     AnalyticKey?  @relation(fields: [keyId, axisId, companyId], references: [id, axisId, companyId], onDelete: NoAction)
+
+  @@unique([reportId, axisId])
+  @@index([companyId])
+  @@index([reportId, companyId])
+  @@index([axisId, companyId])
+  @@index([tagId, axisId, companyId])
+  @@index([keyId, axisId, companyId])
+  @@map("expense_report_analytics")
 }
 
 model TransactionMapping {
@@ -2010,12 +2096,14 @@ model Invoice {
   documentFile          ReceiptFile?          @relation(fields: [documentFileId], references: [id], onDelete: NoAction)
   entry                 AccountingEntry?      @relation("InvoiceEntry", fields: [entryId], references: [id], onDelete: SetNull)
   lines                 InvoiceLine[]
+  analytics             InvoiceAnalytic[]
   vatBreakdown          InvoiceVatBreakdown[]
   payments              InvoicePayment[]
   managementFeeSale     ManagementFeeBilling? @relation("ManagementFeeSalesInvoice")
   managementFeePurchase ManagementFeeBilling? @relation("ManagementFeePurchaseInvoice")
   simpleModeEntries     SimpleModeEntry[]
 
+  @@unique([id, companyId])
   @@unique([companyId, direction, tiersId, number])
   @@unique([companyId, source, externalId])
   @@index([companyId, direction, issueDate])
@@ -2183,12 +2271,14 @@ model ExpenseReport {
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
 
-  company        Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  claimant       ExpenseClaimant  @relation(fields: [claimantId], references: [id], onDelete: Restrict)
-  entry          AccountingEntry? @relation("ExpenseReportEntry", fields: [entryId], references: [id], onDelete: SetNull)
+  company        Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  claimant       ExpenseClaimant         @relation(fields: [claimantId], references: [id], onDelete: Restrict)
+  entry          AccountingEntry?        @relation("ExpenseReportEntry", fields: [entryId], references: [id], onDelete: SetNull)
   lines          ExpenseLine[]
+  analytics      ExpenseReportAnalytic[]
   stagedReceipts StagedReceipt[]
 
+  @@unique([id, companyId])
   @@unique([companyId, number])
   @@index([companyId, status])
   @@index([claimantId])
@@ -2275,17 +2365,24 @@ model Budget {
   id           String   @id @default(cuid())
   companyId    String
   fiscalYearId String
+  /// Budget of an analytic tag (a project, #197 phase 4), compared with the tag's share of the books; null: the company's budget. Set together.
+  axisId       String?
+  tagId        String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   company    Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
   /// On (fiscalYearId, companyId): the fiscal year is always one of the budget's company.
   fiscalYear FiscalYear   @relation(fields: [fiscalYearId, companyId], references: [id, companyId], onDelete: Cascade)
+  /// A tag with a budget cannot be deleted (archive it instead).
+  tag        AnalyticTag? @relation(fields: [tagId, axisId, companyId], references: [id, axisId, companyId], onDelete: NoAction)
   lines      BudgetLine[]
 
-  /// One budget per fiscal year (a fiscal year belongs to one company).
-  @@unique([fiscalYearId, companyId])
+  /// One budget per fiscal year for the company and one per tag. NULLS NOT DISTINCT
+  /// (migration 20270110090000_tag_budgets): one company budget per year too.
+  @@unique([fiscalYearId, companyId, tagId])
   @@index([companyId])
+  @@index([tagId, axisId, companyId])
   @@map("budgets")
 }
 
@@ -3261,4 +3358,131 @@ model KledgPurgeMark {
   txid String @id @default(dbgenerated("(pg_current_xact_id())::text"))
 
   @@map("kledg_purge_marks")
+}
+
+// ---------------------------------------------------------------------------
+// Analytic accounting (#197, docs/analytique.md): axes (Projet, Activité...),
+// their tags, and the share of each income or expense line given to a tag.
+// Kept outside the ledger: a tag never changes an entry, its hash or the FEC.
+
+/// An analytic axis of a company: a way to split the result (projects, activities, sites...).
+model AnalyticAxis {
+  id         String    @id @default(cuid())
+  companyId  String
+  name       String
+  /// Archived axes keep their tags and allocations but take no new ones.
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  company                Company                   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  tags                   AnalyticTag[]
+  keys                   AnalyticKey[]
+  ruleAnalytics          TransactionRuleAnalytic[]
+  invoiceAnalytics       InvoiceAnalytic[]
+  expenseReportAnalytics ExpenseReportAnalytic[]
+
+  @@unique([companyId, name])
+  @@unique([id, companyId])
+  @@index([companyId])
+  @@map("analytic_axes")
+}
+
+/// A tag of an axis (a project, an activity...). Never deleted once a line uses it: archived instead.
+model AnalyticTag {
+  id         String    @id @default(cuid())
+  companyId  String
+  axisId     String
+  name       String
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  company                Company                   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  /// On (axisId, companyId): the axis is always one of the tag's company.
+  axis                   AnalyticAxis              @relation(fields: [axisId, companyId], references: [id, companyId], onDelete: Cascade)
+  allocations            EntryLineAllocation[]
+  keyShares              AnalyticKeyShare[]
+  ruleAnalytics          TransactionRuleAnalytic[]
+  invoiceAnalytics       InvoiceAnalytic[]
+  expenseReportAnalytics ExpenseReportAnalytic[]
+  budgets                Budget[]
+
+  @@unique([axisId, name])
+  @@unique([id, axisId, companyId])
+  @@index([companyId])
+  @@index([axisId, companyId])
+  @@map("analytic_tags")
+}
+
+/// A reusable split of an axis between its tags ("Loyer : 50 % Lyon, 50 %
+/// Paris"), in hundredths of a percent adding up to 100 %. Applying a key
+/// copies its split onto the line: changing the key later leaves the lines
+/// already split as they are.
+model AnalyticKey {
+  id         String    @id @default(cuid())
+  companyId  String
+  axisId     String
+  name       String
+  /// Archived keys are no longer offered and no longer applied by rules.
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  company                Company                   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  /// On (axisId, companyId): the axis is always one of the key's company.
+  axis                   AnalyticAxis              @relation(fields: [axisId, companyId], references: [id, companyId], onDelete: Cascade)
+  shares                 AnalyticKeyShare[]
+  ruleAnalytics          TransactionRuleAnalytic[]
+  invoiceAnalytics       InvoiceAnalytic[]
+  expenseReportAnalytics ExpenseReportAnalytic[]
+
+  @@unique([axisId, name])
+  @@unique([id, axisId, companyId])
+  @@index([companyId])
+  @@map("analytic_keys")
+}
+
+/// The part of a key given to one tag of its axis, in hundredths of a percent.
+model AnalyticKeyShare {
+  id          String @id @default(cuid())
+  companyId   String
+  keyId       String
+  axisId      String
+  tagId       String
+  basisPoints Int
+
+  company Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  key     AnalyticKey @relation(fields: [keyId, axisId, companyId], references: [id, axisId, companyId], onDelete: Cascade)
+  /// A tag used by a key cannot be deleted.
+  tag     AnalyticTag @relation(fields: [tagId, axisId, companyId], references: [id, axisId, companyId], onDelete: NoAction)
+
+  @@unique([keyId, tagId])
+  @@index([tagId, axisId, companyId])
+  @@index([companyId])
+  @@map("analytic_key_shares")
+}
+
+/// The share of an entry line (class 6 or 7) given to a tag. The shares of a
+/// line on one axis add up to the line's amount, debit minus credit, in cents.
+model EntryLineAllocation {
+  id          String   @id @default(cuid())
+  companyId   String
+  entryLineId String
+  axisId      String
+  tagId       String
+  /// Share of the line, debit minus credit like the line (negative for a credit line).
+  amount      Decimal  @db.Decimal(15, 2)
+  createdAt   DateTime @default(now())
+
+  company   Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  entryLine EntryLine   @relation(fields: [entryLineId], references: [id], onDelete: Cascade)
+  /// On (tagId, axisId, companyId): the tag is of this axis and this company. A used tag cannot be deleted.
+  tag       AnalyticTag @relation(fields: [tagId, axisId, companyId], references: [id, axisId, companyId], onDelete: NoAction)
+
+  @@unique([entryLineId, tagId])
+  @@index([entryLineId, axisId])
+  @@index([tagId, axisId, companyId])
+  @@index([companyId])
+  @@map("entry_line_allocations")
 }

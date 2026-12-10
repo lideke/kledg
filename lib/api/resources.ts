@@ -51,6 +51,14 @@ export const companyOfExpenseClaimant = (id: string): Promise<CompanyRow> =>
 export const companyOfExpenseCategoryRule = (id: string): Promise<CompanyRow> =>
   prisma.expenseCategoryRule.findUnique({ where: { id }, select })
 
+export const companyOfAnalyticAxis = (id: string): Promise<CompanyRow> =>
+  prisma.analyticAxis.findUnique({ where: { id }, select })
+export const companyOfAnalyticTag = (id: string): Promise<CompanyRow> =>
+  prisma.analyticTag.findUnique({ where: { id }, select })
+
+export const companyOfAnalyticKey = (id: string): Promise<CompanyRow> =>
+  prisma.analyticKey.findUnique({ where: { id }, select })
+
 export const companyOfBudget = (id: string): Promise<CompanyRow> =>
   prisma.budget.findUnique({ where: { id }, select })
 
