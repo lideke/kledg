@@ -45,7 +45,7 @@ export interface AccountTotalsCents {
   creditCents: number
 }
 
-interface ValidatedLinesFilter {
+export interface ValidatedLinesFilter {
   companyId: string
   fiscalYearId: string
   from?: Date
@@ -53,6 +53,8 @@ interface ValidatedLinesFilter {
   excludeClosingEntries?: boolean
   /** Only this account. */
   accountId?: string
+  /** Only the share of the lines a tag received (alias `al`, see lineAmountsSql). */
+  analyticTag?: AnalyticTagFilter
 }
 
 /**
@@ -61,11 +63,12 @@ interface ValidatedLinesFilter {
  * [from, to] (both optional, inclusive). One definition, so the yearly and
  * the monthly totals can never disagree.
  */
-function validatedLines({ companyId, fiscalYearId, from, to, excludeClosingEntries, accountId }: ValidatedLinesFilter): Prisma.Sql {
+export function validatedLines({ companyId, fiscalYearId, from, to, excludeClosingEntries, accountId, analyticTag }: ValidatedLinesFilter): Prisma.Sql {
   return Prisma.sql`
     FROM "entry_lines" l
     JOIN "accounting_entries" e ON e."id" = l."accountingEntryId"
     JOIN "journals" j ON j."id" = e."journalId"
+    ${lineAmountsSql(companyId, analyticTag).join}
     WHERE l."accountFiscalYearId" = ${fiscalYearId}
       AND e."companyId" = ${companyId}
       AND e."fiscalYearId" = ${fiscalYearId}
@@ -83,10 +86,11 @@ function validatedLines({ companyId, fiscalYearId, from, to, excludeClosingEntri
  * Accounts without a line are absent.
  */
 export async function sumAccountTotals(params: ValidatedLinesFilter, db: Db = prisma): Promise<AccountTotalsCents[]> {
+  const amount = lineAmountsSql(params.companyId, params.analyticTag)
   const rows = await db.$queryRaw<Array<{ accountId: string; debit: bigint | null; credit: bigint | null }>>`
     SELECT l."accountId" AS "accountId",
-           SUM(l."debit" * 100)::bigint AS debit,
-           SUM(l."credit" * 100)::bigint AS credit
+           SUM(${amount.debit} * 100)::bigint AS debit,
+           SUM(${amount.credit} * 100)::bigint AS credit
     ${validatedLines(params)}
     GROUP BY l."accountId"
   `
@@ -106,11 +110,13 @@ export interface MonthlyAccountTotalsCents extends AccountTotalsCents {
  * account add up to its sumAccountTotals row.
  */
 export async function sumAccountTotalsByMonth(params: ValidatedLinesFilter, db: Db = prisma): Promise<MonthlyAccountTotalsCents[]> {
+  // With a tag: its share of each line (budget of a tag, lib/budgets)
+  const amount = lineAmountsSql(params.companyId, params.analyticTag)
   const rows = await db.$queryRaw<Array<{ accountId: string; month: string; debit: bigint | null; credit: bigint | null }>>`
     SELECT l."accountId" AS "accountId",
            to_char(e."date", 'YYYY-MM') AS month,
-           SUM(l."debit" * 100)::bigint AS debit,
-           SUM(l."credit" * 100)::bigint AS credit
+           SUM(${amount.debit} * 100)::bigint AS debit,
+           SUM(${amount.credit} * 100)::bigint AS credit
     ${validatedLines(params)}
     GROUP BY 1, 2
   `
@@ -127,25 +133,73 @@ export interface LedgerTotalsCents {
 }
 
 /**
+ * Only the share of the lines a tag of an axis received (#197): lines
+ * without that tag are left out. With `tagId` UNTAGGED, what no tag of the
+ * axis received: the "Sans étiquette" row of the analytic report.
+ */
+export interface AnalyticTagFilter {
+  axisId: string
+  tagId: string
+}
+
+/** `tagId` of the filter on what no tag of the axis received (not a tag id: those are cuids). */
+export const UNTAGGED = 'none'
+
+/**
+ * The amounts of a line, or of its share for a tag: the share is signed like
+ * the line (debit minus credit), so its positive part is a debit and its
+ * negative part a credit. Without a filter, the line as it is.
+ *
+ * Untagged on an axis: the class 6 and 7 lines (the only ones the analytic
+ * report splits) minus what the tags of the axis received, when something
+ * is left, closing entries excluded like the report (`j` is the journal of
+ * the entry, joined before). A line is split whole or not at all, so this
+ * is the lines of the axis's "Sans étiquette" row, at their full amount.
+ */
+export function lineAmountsSql(companyId: string, tag?: AnalyticTagFilter) {
+  if (!tag) return { join: Prisma.empty, debit: Prisma.sql`l."debit"`, credit: Prisma.sql`l."credit"` }
+  if (tag.tagId === UNTAGGED) {
+    const rest = Prisma.sql`(l."debit" - l."credit" - al."allocated")`
+    return {
+      join: Prisma.sql`JOIN "accounts" al_acc ON al_acc."id" = l."accountId" AND (al_acc."code" LIKE '6%' OR al_acc."code" LIKE '7%') AND j."code" <> ${CLOSING_JOURNAL.code}
+        JOIN LATERAL (
+          SELECT COALESCE(SUM(x."amount"), 0) AS "allocated"
+          FROM "entry_line_allocations" x
+          WHERE x."entryLineId" = l."id" AND x."companyId" = ${companyId} AND x."axisId" = ${tag.axisId}
+        ) al ON (l."debit" - l."credit") <> al."allocated"`,
+      debit: Prisma.sql`GREATEST(${rest}, 0)`,
+      credit: Prisma.sql`GREATEST(-${rest}, 0)`,
+    }
+  }
+  return {
+    join: Prisma.sql`JOIN "entry_line_allocations" al ON al."entryLineId" = l."id" AND al."companyId" = ${companyId} AND al."axisId" = ${tag.axisId} AND al."tagId" = ${tag.tagId}`,
+    debit: Prisma.sql`GREATEST(al."amount", 0)`,
+    credit: Prisma.sql`GREATEST(-al."amount", 0)`,
+  }
+}
+
+/**
  * Opening balance and period movements per account of the fiscal year, for
  * the period [periodStart, periodEnd]: what the trial balance needs, in one
  * aggregate. Accounts with at least one validated line up to periodEnd are
  * present (as in the line by line ledger), even when their totals are zero.
  */
 export async function sumLedgerTotals(
-  params: { companyId: string; fiscalYearId: string; periodStart: Date; periodEnd: Date },
+  params: { companyId: string; fiscalYearId: string; periodStart: Date; periodEnd: Date; analyticTag?: AnalyticTagFilter },
   db: Db = prisma,
 ): Promise<LedgerTotalsCents[]> {
   const { companyId, fiscalYearId, periodStart, periodEnd } = params
+  const amount = lineAmountsSql(companyId, params.analyticTag)
   const opening = Prisma.sql`(j."code" = ${OPENING_JOURNAL.code} OR e."date" < ${sqlTimestamp(periodStart)})`
   const rows = await db.$queryRaw<Array<{ accountId: string; opening: bigint | null; debit: bigint | null; credit: bigint | null }>>`
     SELECT l."accountId" AS "accountId",
-           SUM(CASE WHEN ${opening} THEN (l."debit" - l."credit") * 100 ELSE 0 END)::bigint AS opening,
-           SUM(CASE WHEN ${opening} THEN 0 ELSE l."debit" * 100 END)::bigint AS debit,
-           SUM(CASE WHEN ${opening} THEN 0 ELSE l."credit" * 100 END)::bigint AS credit
+           SUM(CASE WHEN ${opening} THEN (${amount.debit} - ${amount.credit}) * 100 ELSE 0 END)::bigint AS opening,
+           SUM(CASE WHEN ${opening} THEN 0 ELSE ${amount.debit} * 100 END)::bigint AS debit,
+           SUM(CASE WHEN ${opening} THEN 0 ELSE ${amount.credit} * 100 END)::bigint AS credit
     FROM "entry_lines" l
     JOIN "accounting_entries" e ON e."id" = l."accountingEntryId"
     JOIN "journals" j ON j."id" = e."journalId"
+    ${amount.join}
     WHERE l."accountFiscalYearId" = ${fiscalYearId}
       AND e."companyId" = ${companyId}
       AND e."fiscalYearId" = ${fiscalYearId}

@@ -19,12 +19,14 @@ import { getTrialBalance } from '@/lib/reports/trial-balance/get-trial-balance.s
 import { generateBalanceSheet } from '@/lib/reports/balance-sheet/generate-balance-sheet.service'
 import { generateIncomeStatement } from '@/lib/reports/income-statement/generate-income-statement.service'
 import { createAccountingEntry } from '@/lib/accounting/services'
+import { linesHaveAnalytics } from '@/lib/analytics/set-entry-analytics.service'
+import { entryLineAnalytics } from '@/lib/mcp/full-control/resolve'
 import { toEntryDate } from '@/lib/accounting/entry-date'
 import { assertEntryWritableInFiscalYear, GUARDED_FISCAL_YEAR_SELECT } from '@/lib/accounting/entry-guards'
 import { getFiscalYearForDate } from '@/lib/accounting/fiscal-year-utils'
 import { getActiveFiscalYear } from '@/lib/accounting/fiscal-year-utils'
 import { enforceRateLimit } from '@/lib/rate-limit'
-import { NotFoundError } from '@/lib/accounting/errors'
+import { NotFoundError, ValidationError } from '@/lib/accounting/errors'
 import { uniqueReconciliationMatches, type UniqueMatch } from '@/lib/reconciliation/unique-match'
 import { day, fail, json, run } from '@/lib/mcp/tool-result'
 import { registerFullControlTools } from '@/lib/mcp/full-control'
@@ -36,6 +38,7 @@ import { listTiers } from '@/lib/tiers/manage-tiers.service'
 import { getInvoice, listInvoices } from '@/lib/invoices/manage-invoices.service'
 import { registerExpenseReportReadTools } from '@/lib/mcp/expense-report-tools'
 import { registerBudgetReadTools } from '@/lib/mcp/budget-tools'
+import { registerAnalyticsReadTools } from '@/lib/mcp/analytics-tools'
 import { registerManagementFeeTools } from '@/lib/mcp/management-fee-tools'
 import { registerGroupTools } from '@/lib/mcp/group-tools'
 import { registerSubscriptionReadTools } from '@/lib/mcp/subscription-tools'
@@ -295,21 +298,28 @@ export function registerKledgTools(server: McpServer, access: McpAccess) {
       title: 'Balance générale',
       description: describeTool({
         summary:
-          'Returns the trial balance (balance générale) of a company between two dates: debit, credit and balance per account.',
+          'Returns the trial balance (balance générale) of a company between two dates: debit, credit and balance per account. With axisId and tagId (from list_analytic_axes): only the share of the lines that analytic tag received.',
         access: 'read',
         permission: { reports: ['read'] },
         amounts: 'euros',
         units: 'Dates as yyyy-mm-dd.',
         never: 'changes anything (read only).',
       }),
-      inputSchema: z.object({ companyId, startDate: isoDate, endDate: isoDate }),
+      inputSchema: z.object({
+        companyId,
+        startDate: isoDate,
+        endDate: isoDate,
+        axisId: z.string().min(1).max(64).optional().describe('With tagId: an analytic axis, from list_analytic_axes.'),
+        tagId: z.string().min(1).max(64).optional().describe('With axisId: only the share of the lines this tag received; none for the lines no tag of the axis received.'),
+      }),
       annotations: readOnly,
       _meta: viewMeta('statement'),
     },
-    ({ companyId, startDate, endDate }) =>
+    ({ companyId, startDate, endDate, axisId, tagId }) =>
       run(async () => {
         await guard.require(companyId, { reports: ['read'] })
-        const data = await getTrialBalance(companyId, new Date(startDate), new Date(endDate))
+        if (!axisId !== !tagId) throw new ValidationError("Pour filtrer par étiquette analytique, donnez l'axe et l'étiquette.")
+        const data = await getTrialBalance(companyId, new Date(startDate), new Date(endDate), axisId && tagId ? { axisId, tagId } : undefined)
         return withView(json(data), () => trialBalanceView(companyId, data))
       }),
   )
@@ -816,6 +826,7 @@ export function registerKledgTools(server: McpServer, access: McpAccess) {
 
   registerExpenseReportReadTools(server, access, guard)
   registerBudgetReadTools(server, guard)
+  registerAnalyticsReadTools(server, guard)
   registerManagementFeeTools(server, access, guard)
   registerGroupTools(server, access, guard)
   registerSubscriptionReadTools(server, guard)
@@ -863,7 +874,7 @@ export function registerKledgTools(server: McpServer, access: McpAccess) {
       title: 'Proposer une écriture',
       description: describeTool({
         summary:
-          'Creates a DRAFT accounting entry. Debits must equal credits. A person reviews and validates it in Kledg, which then gives it its definitive number. Use search_accounts and list_journals first to pick existing account numbers and journal codes. Answers the entry id and the link to review it.',
+          'Creates a DRAFT accounting entry. Debits must equal credits. Class 6 and 7 lines may take analytic tags (analytics: per axis a tagId or a keyId, from list_analytic_axes), saved with the entry. A person reviews and validates it in Kledg, which then gives it its definitive number. Use search_accounts and list_journals first to pick existing account numbers and journal codes. Answers the entry id and the link to review it.',
         access: 'write',
         permission: { entries: ['create'] },
         amounts: 'euros',
@@ -882,6 +893,7 @@ export function registerKledgTools(server: McpServer, access: McpAccess) {
               debit: z.number().min(0).default(0),
               credit: z.number().min(0).default(0),
               label: z.string().optional(),
+              analytics: entryLineAnalytics,
             }),
           )
           .min(2),
@@ -891,6 +903,8 @@ export function registerKledgTools(server: McpServer, access: McpAccess) {
     (args) =>
       run(async () => {
         await guard.require(args.companyId, { entries: ['create'] })
+        // Analytic tags with the lines (#197): the right to change tags, like POST /api/entries
+        if (linesHaveAnalytics(args.lines)) await guard.require(args.companyId, { entries: ['update'] })
         await enforceRateLimit('mcp-write', user.id)
         const date = toEntryDate(args.date)
         const found = await getFiscalYearForDate(args.companyId, date)
@@ -928,6 +942,7 @@ export function registerKledgTools(server: McpServer, access: McpAccess) {
             debit: l.debit,
             credit: l.credit,
             description: l.label,
+            ...(l.analytics?.length && { analytics: l.analytics }),
           })),
         })
 
