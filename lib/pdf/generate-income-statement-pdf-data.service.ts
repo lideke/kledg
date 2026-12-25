@@ -3,10 +3,12 @@
  */
 
 import { safeLogoSrc } from '@/lib/companies/logo'
+import { legalMentions, legalMentionsInputOf } from '@/lib/legal-mentions/mentions'
 import { prisma } from '@/lib/prisma'
 import { NotFoundError } from '@/lib/accounting/errors'
 import { generateIncomeStatement } from '@/lib/reports/income-statement/generate-income-statement.service'
 import { formatAddress } from '@/lib/utils/address'
+import type { DraftPreviewOption } from '@/lib/reports/draft-preview'
 import type { IncomeStatementData } from '@/lib/reports/income-statement/types'
 
 export interface IncomeStatementPDFData {
@@ -14,6 +16,8 @@ export interface IncomeStatementPDFData {
     id: string
     name: string
     siren: string
+    /** Form and capital, SIREN and RCS (C. com. R123-237, R123-238; lib/legal-mentions): the annual accounts go to third parties. */
+    identity: string
     address?: string | null
     logo?: string | null
   }
@@ -29,7 +33,8 @@ export interface IncomeStatementPDFData {
 export async function generateIncomeStatementPDFData(
   companyId: string,
   fiscalYearId: string,
-  reportVariant: 'complete' | 'simplified' = 'complete'
+  reportVariant: 'complete' | 'simplified' = 'complete',
+  options: DraftPreviewOption = {}
 ): Promise<IncomeStatementPDFData> {
   const company = await prisma.company.findUnique({
     where: { id: companyId },
@@ -53,7 +58,8 @@ export async function generateIncomeStatementPDFData(
   const incomeStatement = await generateIncomeStatement(
     companyId,
     fiscalYearId,
-    reportVariant
+    reportVariant,
+    options
   )
 
   const address = company.headquartersAddress
@@ -71,6 +77,7 @@ export async function generateIncomeStatementPDFData(
       id: company.id,
       name: company.name,
       siren: company.siren,
+      identity: legalMentions(legalMentionsInputOf({ ...company, address: null }, true)).legalInfo ?? `SIREN ${company.siren}`,
       address,
       // Re-checked at render time: react-pdf fetches whatever source it is given
       logo: safeLogoSrc(company.logo),

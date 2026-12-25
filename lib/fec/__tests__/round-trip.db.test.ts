@@ -84,6 +84,11 @@ async function bookLedger(companyId: string) {
       lines: lines.map(([code, debit, credit, extra]) => ({ accountId: accounts[code], debit, credit, ...extra })),
     })
 
+  // Opening entry first: the à-nouveaux carry the first number (LPF art. A47 A-1, VII 3°)
+  await entry('AN', '2025-01-01', "Écriture d'ouverture", 'OU-2025', [
+    ['512000', '50000.00', '0'],
+    ['101300', '0', '50000.00'],
+  ])
   const sale = await entry('VE', '2025-02-10', 'Facture Martin', 'FA-001', [
     ['411000', '1440.00', '0', { auxiliaryAccountNumber: 'C001', auxiliaryAccountLabel: 'Martin SA' }],
     ['706000', '0', '1200.00'],
@@ -104,11 +109,6 @@ async function bookLedger(companyId: string) {
     where: { accountingEntryId: { in: [sale.id, payment.id] }, account: { code: '411000' } },
     data: { letteringCode: 'AA', letteringDate: new Date('2025-03-15T00:00:00Z') },
   })
-  // Opening entry, validated after the others (as when 2024 is closed late)
-  await entry('AN', '2025-01-01', "Écriture d'ouverture", 'OU-2025', [
-    ['512000', '50000.00', '0'],
-    ['101300', '0', '50000.00'],
-  ])
   const big = await entry('VE', '2025-12-31', 'Grosse vente', 'FA-999', [
     ['411000', '9999999999.99', '0', { auxiliaryAccountNumber: 'C002', auxiliaryAccountLabel: 'Client Éole' }],
     ['706000', '0', '9999999999.99'],
@@ -149,8 +149,8 @@ describe.skipIf(!available)('FEC round trip (PostgreSQL)', () => {
     const report = validator.validateFec(exported.content, { fileName: exported.fileName, closingDate: '20251231' })
     expect(report.errors).toEqual([])
     expect(report.warnings).toEqual([])
-    // Opening entry first although validated fourth
-    expect(exported.content.split('\r\n')[1].startsWith('AN\tÀ-nouveaux\t4\t20250101')).toBe(true)
+    // Opening entry first, number 1
+    expect(exported.content.split('\r\n')[1].startsWith('AN\tÀ-nouveaux\t1\t20250101')).toBe(true)
 
     const target = await company('987654321', 'target')
     const result = await fecImport.importFEC({ companyId: target.id, bytes: new TextEncoder().encode(exported.content) })
@@ -214,6 +214,29 @@ describe.skipIf(!available)('FEC round trip (PostgreSQL)', () => {
     expect(second.refused).toHaveLength(6)
     expect(second.refused?.[0].reason).toContain('existe déjà')
     expect(await counts(target.id)).toEqual(before)
+  })
+
+  it('keeps a reference that is not a counter where it was validated, and reads the rest as one sequence (#270)', async () => {
+    // In validation order, on distinct days: AN 1, BQ 2, VE 3, BQ 4, OD TEST-T2
+    const header = 'JournalCode|JournalLib|EcritureNum|EcritureDate|CompteNum|CompteLib|CompAuxNum|CompAuxLib|PieceRef|PieceDate|EcritureLib|Debit|Credit|EcritureLet|DateLet|ValidDate|Montantdevise|Idevise'
+    const rows = [['AN', '1', '01'], ['BQ', '2', '02'], ['VE', '3', '03'], ['BQ', '4', '04'], ['OD', 'TEST-T2', '05']].flatMap(([journal, n, day]) => [
+      `${journal}|${journal}|${n}|202501${day}|512000|Banque|||P${n}|202501${day}|Test|10,00|0,00|||202501${day}||`,
+      `${journal}|${journal}|${n}|202501${day}|706000|Ventes|||P${n}|202501${day}|Test|0,00|10,00|||202501${day}||`,
+    ])
+    const target = await company('222333444', 'suffixes')
+    const result = await fecImport.importFEC({ companyId: target.id, bytes: new TextEncoder().encode([header, ...rows].join('\r\n') + '\r\n') })
+    expect(result).toMatchObject({ success: true, entriesCreated: 5 })
+
+    const fy = await prisma.fiscalYear.findFirstOrThrow({ where: { companyId: target.id } })
+    const exported = await fecExport.exportFec(target.id, fy.id)
+    const order = [...new Set(exported.content.split('\r\n').slice(1, -1).map((r) => r.split('\t').slice(0, 3).filter((_, i) => i !== 1).join(' ')))]
+    expect(order).toEqual(['AN 1', 'BQ 2', 'VE 3', 'BQ 4', 'OD TEST-T2'])
+    const report = validator.validateFec(exported.content)
+    expect(report.errors).toEqual([])
+    expect(report.stats).toMatchObject({ numbering: 'global', references: 1 })
+    expect(report.warnings.map((w) => w.message)).toEqual([
+      "Numéro d'écriture OD n° TEST-T2 hors séquence\u00a0: il ne suit aucun compteur du fichier, sa continuité n'a pas pu être vérifiée",
+    ])
   })
 
   it('imports nothing when one entry is unbalanced, and says which and why', async () => {

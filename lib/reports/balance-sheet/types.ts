@@ -66,6 +66,8 @@ export interface BalanceSheetLine {
   id: string
   lineLabel: string
   formCode?: string | null
+  /** Form code of the Amortissements column, when the line has one. */
+  amortissementFormCode?: string | null
   value: number
   brut?: number // For assets with depreciation
   amortissements?: number // Depreciation/provisions
@@ -75,6 +77,8 @@ export interface BalanceSheetLine {
   hideLabel?: boolean // Hide the label for this line (useful for groups)
   order: number
   notes?: string | null
+  /** Only in a provisional balance sheet: an account of the line (or of a child) has draft lines. */
+  hasDrafts?: true
 }
 
 /**
@@ -106,8 +110,12 @@ export interface BalanceSheetData {
   netResult?: number
   /** Problems the user must see: unmapped accounts, balances outside the statements */
   warnings?: string[]
+  /** How the statement was drawn up where the law gives no rule for the year (fiscal years before the IR4 tables) */
+  notices?: string[]
   /** Stored layout: current default, just upgraded from a previous default, or customized (see lib/reports/statements/layout-upgrade.ts) */
   layoutStatus?: 'default' | 'upgraded' | 'customized'
+  /** Only when the drafts are included (lib/reports/draft-preview.ts): « État provisoire ». */
+  provisional?: true
   generatedAt: Date
 }
 

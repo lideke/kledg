@@ -154,10 +154,21 @@ describe.skipIf(!available)('company settings routes', () => {
       expect(company.email).toBeNull()
     })
 
+    it("records the start of the taxable operations, the start of the fifteen days of the déclaration d'existence (CGI art. 286, I, 1°)", async () => {
+      expect((await patch({ vatActivityStartedOn: '2026-03-06' })).status).toBe(200)
+      expect((await prisma.company.findUniqueOrThrow({ where: { id: A() } })).vatActivityStartedOn?.toISOString()).toBe('2026-03-06T00:00:00.000Z')
+      const { loadDeadlineContext } = await import('@/lib/deadlines/load-deadlines.service')
+      const context = await loadDeadlineContext(A())
+      expect(context.vatExistence).toMatchObject({ startedOn: '2026-03-06' })
+      expect((await patch({ vatActivityStartedOn: '' })).status).toBe(200)
+      expect((await prisma.company.findUniqueOrThrow({ where: { id: A() } })).vatActivityStartedOn).toBeNull()
+    })
+
     it.each([
       [{ siren: '12345' }, /SIREN compte exactement 9 chiffres/],
       [{ legalType: 'LLC' }, /Forme juridique inconnue/],
       [{ foundationDate: 'hier' }, /Date de création invalide/],
+      [{ vatActivityStartedOn: 'demain' }, /Date de début des opérations imposables invalide/],
       [{ color: 'red' }, /Couleur invalide/],
       [{ totalShares: 'beaucoup' }, /nombre de parts est invalide/],
       [{ shareNominalValue: 'x', totalShares: 10 }, /valeur nominale/],
@@ -441,6 +452,23 @@ describe.skipIf(!available)('company settings routes', () => {
       expect((await call('companyAdmin', 'taxRegimes', 'DELETE', `${path()}?id=${other.id}`, { params: { id: A() } })).status).toBe(404)
       expect((await call('companyAdmin', 'taxRegimes', 'DELETE', path(), { params: { id: A() } })).status).toBe(400)
       expect(await prisma.taxRegimeHistory.count({ where: { id: other.id } })).toBe(1)
+    })
+
+    it('refuses the micro regime to a company that cannot use it (CGI art. 50-0, 2, c and d)', async () => {
+      const before = await prisma.company.findUniqueOrThrow({ where: { id: A() }, select: { legalType: true } })
+      await prisma.company.update({ where: { id: A() }, data: { legalType: 'SAS' } })
+      const micro = { regimeType: 'corporateTax', regime: 'micro', startDate: '2026-01-01' }
+      const refused = await call('companyAdmin', 'taxRegimes', 'POST', path(), { params: { id: A() }, body: micro })
+      expect(refused.status).toBe(400)
+      expect(((await refused.json()) as { error: string }).error).toMatch(/50-0, 2, c et d/)
+      expect(await prisma.taxRegimeHistory.count({ where: { companyId: A(), regime: 'micro' } })).toBe(0)
+      const profile = await call('companyAdmin', 'company', 'PATCH', `/api/companies/${A()}`, { params: { id: A() }, body: { corporateTaxRegime: 'micro' } })
+      expect(profile.status).toBe(400)
+
+      await prisma.company.update({ where: { id: A() }, data: { legalType: 'EI' } })
+      expect((await call('companyAdmin', 'taxRegimes', 'POST', path(), { params: { id: A() }, body: micro })).status).toBe(200)
+      await prisma.taxRegimeHistory.deleteMany({ where: { companyId: A(), regimeType: 'corporateTax' } })
+      await prisma.company.update({ where: { id: A() }, data: { legalType: before.legalType } })
     })
   })
 

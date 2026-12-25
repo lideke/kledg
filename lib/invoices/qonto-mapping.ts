@@ -41,6 +41,10 @@ export interface MappedInvoice {
   attachmentFileName: string | null
   lines: MappedLine[]
   totals: InvoiceTotals
+  /** Member state whose VAT the lines carry (one-stop shop, oss.ts); absent or null: French VAT. */
+  vatCountry?: string | null
+  /** UNTDID 1001: 381 for a credit note; absent: 380, an invoice. */
+  typeCode?: '380' | '381'
 }
 
 export type MapResult = { kind: 'ok'; invoice: MappedInvoice } | { kind: 'ignored' } | { kind: 'refused'; reason: string }
@@ -103,7 +107,8 @@ export function mapClientInvoice(invoice: QontoClientInvoice): MapResult {
     if (vat === null) everyItemHasVat = false
     else documentVat.set(rate, (documentVat.get(rate) ?? 0) + vat)
   }
-  const computed = computeInvoiceTotals(lines)
+  if (!lines.every((line) => fitsAmountColumn(line.totalExclTaxCents))) return refuse('montant trop élevé')
+  const computed = computeInvoiceTotals(lines, issueDate)
   const totals = everyItemHasVat
     ? totalsOfBreakdown(
         computed.lineTotalsCents,

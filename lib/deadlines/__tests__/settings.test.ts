@@ -1,7 +1,7 @@
 /**
  * Settings of the deadline calendar (lib/deadlines/settings.ts) and the
  * relative labels of the widget (lib/deadlines/relative.ts). The CA3 day
- * grid is CGI ann. IV art. 39 and BOI-TVA-DECLA-20-20-10-10 §200
+ * grid is CIBS art. A161-29 (CGI ann. IV art. 39 before 2025) and BOI-TVA-DECLA-20-20-10-10 §200
  * (https://bofip.impots.gouv.fr/bofip/1001-PGP.html/identifiant=BOI-TVA-DECLA-20-20-10-10-20230118).
  */
 
@@ -16,6 +16,7 @@ describe('deadline settings', () => {
       vatCa3Frequency: 'auto',
       vatSimplifiedAcomptes: true,
       isAcomptes: true,
+      cfe: true,
       cfeAcompte: false,
       das2: false,
       cvae: false,
@@ -23,8 +24,12 @@ describe('deadline settings', () => {
       cvaeAcomptes: false,
       cfeChanges: false,
       accountsFiledOnline: false,
+      partnersAllLimitedCompanies: false,
       periodAutoLock: 'off',
       periodAutoLockDelayDays: 20,
+      vatFranchiseActivity: 'general',
+      importVatAuthorisationOn: null,
+      importVatAuthorisationConditions: null,
     })
   })
 

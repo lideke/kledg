@@ -2,8 +2,9 @@
  * Aged balance, auxiliary balance, their Excel exports and the payment
  * terms of a company against PostgreSQL (skipped without the server):
  * validated lines only, lettering as of the report day, the opening entry
- * as opening balance, the company's terms capped by Code de commerce
- * art. L441-10 (and by the database check), report days inside the year.
+ * as opening balance, the company's terms (beyond the general cap of Code
+ * de commerce art. L441-10 when the law allows it, L441-11 and L441-12, up
+ * to 365 days, also checked by the database), report days inside the year.
  */
 
 import ExcelJS from 'exceljs'
@@ -81,18 +82,30 @@ describe.skipIf(!available)('third-party reports (PostgreSQL)', () => {
 
   it('uses the payment terms of the company and refuses terms above L441-10', async () => {
     await terms.updatePaymentTerms(ledger.companyId, { days: 45, endOfMonth: true })
-    expect(await terms.getPaymentTerms(ledger.companyId)).toEqual({ days: 45, endOfMonth: true })
+    expect(await terms.getPaymentTerms(ledger.companyId)).toEqual({ days: 45, endOfMonth: true, sector: null, latePenaltyRateBp: null })
     const report = await reports.getAgedBalance(ledger.companyId, { fiscalYearId: ledger.fiscalYearId, asOf: '2026-04-15' })
     // 01/03 + 45 days = 15/04, end of month 30/04: not due on 15/04
     expect(report.customers.tiers.find((t) => t.code === 'C001')?.buckets.notDue).toBe(30_000)
 
-    await expect(terms.updatePaymentTerms(ledger.companyId, { days: 61, endOfMonth: false })).rejects.toThrow(/L441-10/)
-    await expect(terms.updatePaymentTerms(ledger.companyId, { days: 50, endOfMonth: true })).rejects.toThrow(/45 jours/)
-    // The database refuses it too, whatever the code path
-    await expect(prisma.company.update({ where: { id: ledger.companyId }, data: { paymentTermsDays: 90 } })).rejects.toThrow()
-    expect(await terms.getPaymentTerms(ledger.companyId)).toEqual({ days: 45, endOfMonth: true })
+    await expect(terms.updatePaymentTerms(ledger.companyId, { days: 400, endOfMonth: false })).rejects.toThrow(/365 jours/)
+    // The database refuses it too, whatever the code path; a legal term beyond L441-10 (L441-12: 90 days) passes
+    await expect(prisma.company.update({ where: { id: ledger.companyId }, data: { paymentTermsDays: 400 } })).rejects.toThrow()
+    await prisma.company.update({ where: { id: ledger.companyId }, data: { paymentTermsDays: 90, paymentTermsEndOfMonth: false } })
+    expect(await terms.getPaymentTerms(ledger.companyId)).toEqual({ days: 90, endOfMonth: false, sector: null, latePenaltyRateBp: null })
+    await prisma.company.update({ where: { id: ledger.companyId }, data: { paymentTermsDays: 45, paymentTermsEndOfMonth: true } })
+    expect(await terms.getPaymentTerms(ledger.companyId)).toEqual({ days: 45, endOfMonth: true, sector: null, latePenaltyRateBp: null })
     const audit = await prisma.auditLog.count({ where: { action: 'UPDATE_PAYMENT_TERMS', companyId: ledger.companyId } })
     expect(audit).toBe(1)
+  })
+
+  it('records the sector of the sales of the company (L441-11, II, GAPS 62), kept when absent, cleared with null', async () => {
+    expect(await terms.updatePaymentTerms(ledger.companyId, { days: 30, endOfMonth: false, sector: 'transport' })).toEqual({ days: 30, endOfMonth: false, sector: 'transport', latePenaltyRateBp: null })
+    expect(await terms.updatePaymentTerms(ledger.companyId, { days: 20, endOfMonth: false })).toEqual({ days: 20, endOfMonth: false, sector: 'transport', latePenaltyRateBp: null })
+    expect((await reports.getAgedBalance(ledger.companyId, { fiscalYearId: ledger.fiscalYearId, asOf: '2026-04-15' })).terms.sector).toBe('transport')
+    expect(await terms.updatePaymentTerms(ledger.companyId, { days: 45, endOfMonth: true, sector: null })).toEqual({ days: 45, endOfMonth: true, sector: null, latePenaltyRateBp: null })
+    expect(terms.PaymentTermsBodySchema.safeParse({ days: 30, endOfMonth: false, sector: 'toys' }).success).toBe(false)
+    // The database refuses a sector Kledg does not offer
+    await expect(prisma.company.update({ where: { id: ledger.companyId }, data: { paymentSector: 'toys' } })).rejects.toThrow()
   })
 
   it('refuses a report day outside the fiscal year and a fiscal year of another company', async () => {

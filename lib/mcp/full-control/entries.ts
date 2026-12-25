@@ -9,7 +9,7 @@
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { deleteDraftEntry, reverseEntry, updateAccountingEntry, validateEntries } from '@/lib/accounting/services'
-import { nextDefinitiveEntryNumber } from '@/lib/accounting/services/generate-next-entry-number.service'
+import { followingEntryNumber, nextDefinitiveEntryNumber } from '@/lib/accounting/services/generate-next-entry-number.service'
 import { fiscalYearContaining, GUARDED_FISCAL_YEAR_SELECT, isFiscalYearClosed } from '@/lib/accounting/entry-guards'
 import { calendarDayOf } from '@/lib/utils/date'
 import { parseCents } from '@/lib/utils/money'
@@ -18,7 +18,14 @@ import { day } from '@/lib/mcp/tool-result'
 import { fullControlTool, type RegisterTool } from './define'
 import { companyLock, entryTargets } from './fingerprint'
 import { ACTS_AS_USER, TWO_STEP } from './descriptions'
-import { accountIdsByCode, entryLineAnalytics, euros, fiscalYearOfDay, isoDate, journalIdByCode } from './resolve'
+import { accountIdsByCode, auxiliaryOfLines, entryLineAnalytics, entryLineTiers, euros, fiscalYearOfDay, isoDate, journalIdByCode } from './resolve'
+import { entryCanChange } from '@kledg/law'
+
+/** Whether an entry may still change, and the article that says so (PCG art. 1031-3), from @kledg/law. */
+const finality = (status: string) => entryCanChange({ validated: status === 'validated', computerised: true })
+const ENTRY_FINALITY = finality('validated')
+  .sources.map((source) => source.label)
+  .join(', ')
 
 const ENTRY_NOT_FOUND = 'Écriture introuvable'
 const MAX_ENTRIES = 200
@@ -34,7 +41,7 @@ const ENTRY_SUMMARY_SELECT = {
   fiscalYearId: true,
   journal: { select: { code: true } },
   lines: {
-    select: { debit: true, credit: true, description: true, account: { select: { code: true, label: true } } },
+    select: { debit: true, credit: true, description: true, auxiliaryAccountNumber: true, auxiliaryAccountLabel: true, account: { select: { code: true, label: true } } },
     orderBy: { createdAt: 'asc' as const },
   },
 }
@@ -47,7 +54,14 @@ type EntrySummaryRow = {
   description: string | null
   reference: string | null
   journal: { code: string }
-  lines: Array<{ debit: { toString(): string }; credit: { toString(): string }; description: string | null; account: { code: string; label: string } }>
+  lines: Array<{
+    debit: { toString(): string }
+    credit: { toString(): string }
+    description: string | null
+    auxiliaryAccountNumber?: string | null
+    auxiliaryAccountLabel?: string | null
+    account: { code: string; label: string }
+  }>
 }
 
 function cents(value: { toString(): string }): number {
@@ -74,6 +88,7 @@ function summarize(entry: EntrySummaryRow) {
       debit: cents(l.debit) / 100,
       credit: cents(l.credit) / 100,
       label: l.description,
+      ...(l.auxiliaryAccountNumber && { tiers: l.auxiliaryAccountNumber, tiersName: l.auxiliaryAccountLabel }),
     })),
   }
 }
@@ -87,7 +102,7 @@ const entryIdsInput = z
 const validateEntriesTool = fullControlTool({
   name: 'validate_entries',
   title: 'Valider des écritures',
-  description: `Validates draft entries (validation des écritures): each one gets its definitive number in the fiscal year sequence, in date order, and can never be edited or deleted afterwards (PCG art. 1031-3), only reversed. ${ACTS_AS_USER} ${TWO_STEP} The dry run lists the entries, their totals, the numbers they would receive and the problems that would make some fail (unbalanced, closed fiscal year, already validated).`,
+  description: `Validates draft entries (validation des écritures): each one gets its definitive number in the fiscal year sequence, in date order, and can never be edited or deleted afterwards (${ENTRY_FINALITY}), only reversed. ${ACTS_AS_USER} ${TWO_STEP} The dry run lists the entries, their totals, the numbers they would receive and the problems that would make some fail (unbalanced, closed fiscal year, already validated).`,
   input: { entryIds: entryIdsInput },
   permission: { entries: ['validate'] },
   amounts: 'euros',
@@ -119,7 +134,7 @@ const validateEntriesTool = fullControlTool({
         if (!next.has(row.fiscalYearId)) next.set(row.fiscalYearId, Number(await nextDefinitiveEntryNumber(row.fiscalYearId)))
         const n = next.get(row.fiscalYearId)!
         numberToAssign = String(n)
-        next.set(row.fiscalYearId, n + 1)
+        next.set(row.fiscalYearId, followingEntryNumber(n))
       } else {
         warnings.push(`Écriture ${row.entryNumber} : ${problem}`)
       }
@@ -210,6 +225,7 @@ const lineInput = z.object({
   debit: euros.default(0),
   credit: euros.default(0),
   label: z.string().max(500).optional(),
+  tiers: entryLineTiers,
   analytics: entryLineAnalytics,
 })
 
@@ -230,7 +246,7 @@ const updateInput = {
 const updateDraftEntryTool = fullControlTool({
   name: 'update_draft_entry',
   title: 'Modifier un brouillon',
-  description: `Edits a DRAFT entry: journal, date, description, reference or all its lines (amounts in euros, balanced, with their analytic tags if any: a line given again unchanged keeps its tags, and analytics on a line set a tag or a key per axis). A validated entry is refused: reverse it with reverse_entry instead. The entry stays a draft; use validate_entries to validate it. ${ACTS_AS_USER}`,
+  description: `Edits a DRAFT entry: journal, date, description, reference or all its lines (amounts in euros, balanced, a customer or supplier on 411 and 401 lines with tiers, with their analytic tags if any: a line given again unchanged keeps its tags, and analytics on a line set a tag or a key per axis). A validated entry is refused: reverse it with reverse_entry instead. The entry stays a draft; use validate_entries to validate it. ${ACTS_AS_USER}`,
   input: updateInput,
   permission: { entries: ['update'] },
   amounts: 'euros',
@@ -245,11 +261,13 @@ const updateDraftEntryTool = fullControlTool({
     if (lines) {
       const fiscalYear = await fiscalYearOfDay(companyId, date ?? calendarDayOf(existing.date)!)
       const byCode = await accountIdsByCode(companyId, fiscalYear.id, lines.map((l) => l.accountCode))
-      accountLines = lines.map((l) => ({
+      const auxiliary = await auxiliaryOfLines(companyId, lines)
+      accountLines = lines.map((l, i) => ({
         accountId: byCode.get(l.accountCode)!,
         debit: l.debit,
         credit: l.credit,
         description: l.label ?? null,
+        ...auxiliary[i],
         ...(l.analytics?.length && { analytics: l.analytics }),
       }))
     }
@@ -285,10 +303,8 @@ const deleteDraftEntryTool = fullControlTool({
   async preview({ companyId, entryId }) {
     const entry = await prisma.accountingEntry.findFirst({ where: { id: entryId, companyId }, select: ENTRY_SUMMARY_SELECT })
     if (!entry) throw new NotFoundError(ENTRY_NOT_FOUND)
-    const warnings =
-      entry.status === 'validated'
-        ? [`L'écriture n° ${entry.entryNumber} est validée : la suppression sera refusée (PCG art. 1031-3). Utilisez reverse_entry.`]
-        : []
+    const rule = finality(entry.status)
+    const warnings = rule.canDelete ? [] : [`L'écriture n° ${entry.entryNumber} est validée : la suppression sera refusée (${rule.sources.map((source) => source.label).join(', ')}). Utilisez reverse_entry.`]
     return { entryToDelete: summarize(entry), warnings }
   },
   async execute({ companyId, entryId }) {

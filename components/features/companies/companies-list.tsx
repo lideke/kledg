@@ -36,6 +36,14 @@ import type { Address } from '@/lib/utils/address'
 import { LEGAL_FORMS, LEGAL_TYPES, companyInitials, isLegalType, type LegalType } from '@/lib/companies/legal-forms'
 import { calendarDayOf, isoDateToLocal, localDateToIso } from '@/lib/utils/date'
 import { CompanyNameWithForm } from './legal-form-tag'
+import { accountingRecordsRetention } from '@kledg/law'
+import { lawToday } from '@/lib/utils/law-format'
+
+/** "10 ans" (C. com. art. L123-22, al. 2, accountingRecordsRetention of @kledg/law, today), or the article when no rule is held. */
+function booksRetentionText(): string {
+  const r = accountingRecordsRetention({ asOf: lawToday() })
+  return r.applicable ? `${r.years} ans` : 'le temps que prévoit le Code de commerce (art. L123-22)'
+}
 
 const companySchema = z.object({
   name: z.string().min(1, 'Le nom est requis'),
@@ -503,7 +511,7 @@ export function CompaniesList({
                     <SelectContent>
                       <SelectItem value="normal">Régime normal</SelectItem>
                       <SelectItem value="simplified">Régime simplifié</SelectItem>
-                      <SelectItem value="micro">Micro-société</SelectItem>
+                      <SelectItem value="micro">Micro-entreprise (EI, EURL d’un associé personne physique)</SelectItem>
                       <SelectItem value="income_tax">Impôt sur le revenu (pas d’IS)</SelectItem>
                     </SelectContent>
                   </Select>
@@ -579,7 +587,7 @@ export function CompaniesList({
                   }
                 }}
                 title={`Supprimer « ${editingCompany?.name ?? ''} » ?`}
-                description="Seule une société sans écriture validée ni exercice clôturé peut être supprimée : ses données (comptes, brouillons, relevés, pièces) seront effacées définitivement. Une société qui a des écritures validées doit conserver ses livres 10 ans : archivez-la plutôt."
+                description={`Seule une société sans écriture validée ni exercice clôturé peut être supprimée : ses données (comptes, brouillons, relevés, pièces) seront effacées définitivement. Une société qui a des écritures validées doit conserver ses livres ${booksRetentionText()} : archivez-la plutôt.`}
                 confirmLabel="Supprimer définitivement"
                 loading={isDeleting}
                 onConfirm={() => {

@@ -7,7 +7,9 @@
 import { readFileSync } from 'fs'
 import path from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { buildFec, fecRecords, sortFecEntries } from '../export'
+import { fecFieldSpec } from '@kledg/law'
+import { buildFec, entriesWithoutPieceReference, fecEntriesOfYear, fecRecords, sortFecEntries } from '../export'
+import { fecComplianceReport } from '../export-fec.service'
 import { FEC_FIELDS, fecFileName, isOpeningJournal, normalizeSiren, sanitizeFecField } from '../format'
 import { validateFec } from '../validator'
 import { GOLDEN_LEDGER } from './fixtures/ledger'
@@ -50,17 +52,55 @@ describe('FEC export', () => {
     const content = buildFec(GOLDEN_LEDGER)
     const rows = content.split('\r\n')
     expect(rows.pop()).toBe('') // every record ends with CR/LF
-    expect(rows[0]).toBe(FEC_FIELDS.join('\t'))
+    // The header is the fields of LPF art. A47 A-1 as @kledg/law lists them (fecFieldSpec), Kledg's record type matching them
+    const spec = fecFieldSpec({ asOf: '2025-12-31' })
+    if (!spec.applicable) throw new Error('No version of LPF art. A47 A-1 on 2025-12-31')
+    expect(rows[0]).toBe(spec.fields.map((f) => f.name).join('\t'))
+    expect(spec.fields.map((f) => f.name)).toEqual([...FEC_FIELDS])
     for (const row of rows) expect(row.split('\t')).toHaveLength(18)
     expect(content).not.toMatch(/[^\r]\n/)
   })
 
   it('lists the opening entries (à-nouveaux) first, then the validation order', () => {
     const order = sortFecEntries(GOLDEN_LEDGER).map((e) => `${e.journalCode}${e.entryNumber}`)
-    expect(order).toEqual(['AN3', 'VE1', 'BQ2', 'AC4'])
+    expect(order).toEqual(['AN1', 'VE2', 'BQ3', 'AC4'])
     expect(isOpeningJournal('an')).toBe(true)
     expect(isOpeningJournal('OU')).toBe(true)
     expect(isOpeningJournal('VE')).toBe(false)
+  })
+
+  it('lists TEST-T2 where it was validated, not next to entry 2 (#270)', () => {
+    // Validated in this order, on distinct days: AN 1, BQ 2, VE 3, BQ 4, OD TEST-T2
+    const [template] = GOLDEN_LEDGER.filter((e) => e.journalCode === 'BQ')
+    const validated = (journalCode: string, entryNumber: string, day: string) => ({
+      ...template,
+      journalCode,
+      journalLabel: journalCode,
+      entryNumber,
+      date: new Date(`2025-01-${day}T00:00:00.000Z`),
+      validatedAt: new Date(`2025-01-${day}T10:00:00.000Z`),
+    })
+    const ledger = [
+      validated('OD', 'TEST-T2', '05'),
+      validated('BQ', '4', '04'),
+      validated('VE', '3', '03'),
+      validated('BQ', '2', '02'),
+      validated('AN', '1', '01'),
+    ]
+    expect(sortFecEntries(ledger).map((e) => `${e.journalCode} ${e.entryNumber}`)).toEqual(['AN 1', 'BQ 2', 'VE 3', 'BQ 4', 'OD TEST-T2'])
+    const report = validateFec(buildFec(ledger))
+    expect(report.errors).toEqual([])
+    expect(report.stats).toMatchObject({ numbering: 'global', references: 1 })
+    expect(report.warnings.map((w) => w.message)).toEqual([
+      "Numéro d'écriture OD n° TEST-T2 hors séquence\u00a0: il ne suit aucun compteur du fichier, sa continuité n'a pas pu être vérifiée",
+    ])
+  })
+
+  it('breaks ties of the validation instant with the entry number', () => {
+    const [template] = GOLDEN_LEDGER.filter((e) => e.journalCode === 'BQ')
+    const at = new Date('2025-01-02T12:00:00.000Z')
+    const ledger = ['10', '9', '11'].map((entryNumber) => ({ ...template, entryNumber, validatedAt: at }))
+    expect(sortFecEntries(ledger).map((e) => e.entryNumber)).toEqual(['9', '10', '11'])
   })
 
   it('formats dates AAAAMMJJ, amounts with a decimal comma and no thousands separator', () => {
@@ -95,6 +135,30 @@ describe('FEC export', () => {
     expect(purchase.every((r) => r.PieceRef === '4' && r.PieceDate === '20251231')).toBe(true)
     const entry = { ...GOLDEN_LEDGER[2], description: null, lines: [{ ...GOLDEN_LEDGER[2].lines[0], description: null }] }
     expect(fecRecords([entry])[0].EcritureLib).toBe('Redevances')
+  })
+
+  it('counts the entries without a piece reference and warns about them (R123-174, #152)', () => {
+    // The purchase AC 4 has no reference: its number stands in PieceRef, which is not a piece reference
+    expect(entriesWithoutPieceReference(GOLDEN_LEDGER, '2025-12-31')).toBe(1)
+    const content = buildFec(GOLDEN_LEDGER)
+    const report = fecComplianceReport({
+      fileName: '123456789FEC20251231.txt',
+      content,
+      entries: 4,
+      lines: 10,
+      drafts: 0,
+      withoutPieceReference: 1,
+      fiscalYearId: 'fy',
+    })
+    expect(report.warnings).toEqual([
+      { line: null, message: expect.stringContaining('1 écriture sans référence de pièce justificative') },
+    ])
+  })
+
+  it('leaves the closing of classes 6 and 7 out of the file (fecEntryOrder, A47 A-1 VII 1°)', () => {
+    const closing = { ...GOLDEN_LEDGER[1], journalCode: 'CL', entryNumber: '5' }
+    const kept = fecEntriesOfYear([...GOLDEN_LEDGER, closing], '2025-12-31')
+    expect(kept.map((e) => `${e.journalCode}${e.entryNumber}`)).toEqual(GOLDEN_LEDGER.map((e) => `${e.journalCode}${e.entryNumber}`))
   })
 
   it('sums 0,10 + 0,20 exactly', () => {
