@@ -14,7 +14,8 @@ import { ValidationError } from '@/lib/accounting/errors'
 import { calendarDayOf, formatIsoDateFr, isoDateToUtc } from '@/lib/utils/date'
 import { todayParis } from '@/lib/accounting/entry-date'
 import { writeAuditLog } from '@/lib/audit'
-import type { ApprovalDetails } from './schemas'
+import { inscribedApproval } from '@/lib/registers/record-decision.service'
+import { ApprovalDetailsSchema, type ApprovalDetails } from './schemas'
 
 /**
  * What the minutes say (#134): once the accounts are approved, the
@@ -28,28 +29,37 @@ const MINUTES_FIELDS = [
   'meeting',
   'chair',
   'secretary',
+  'tellers',
   'officers',
   'attendance',
   'statutoryRule',
+  'statutesExcludeSecondConsultation',
+  'saStatutoryQuorumPercent',
+  'saListed',
+  'sarlBefore2005',
+  'extraordinaryStatutoryQuorum',
   'votes',
   'allocation',
   'priorDividends',
+  'shareCategories',
   'nonDeductibleExpensesCents',
   'regulatedAgreements',
   'hasAuditor',
   'auditorName',
   'managementReport',
+  'stakesTaken',
   'signatureCity',
 ] as const
 
 /** JSON with sorted keys, to compare saved details whatever their key order. */
 function canonical(value: unknown): string {
-  // An empty list or object is the same as nothing (a default added since the save)
+  // An empty list or object is the same as nothing, and a null field the same as an absent one
+  // (a field or a default added since the save: the tellers of an SA, the items of the management report)
   if (Array.isArray(value)) return value.length === 0 ? 'null' : `[${value.map(canonical).join(',')}]`
-  if (value && typeof value === 'object' && Object.values(value).every((v) => v === undefined)) return 'null'
+  if (value && typeof value === 'object' && Object.values(value).every((v) => v == null)) return 'null'
   if (value && typeof value === 'object') {
     return `{${Object.keys(value as Record<string, unknown>)
-      .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
+      .filter((k) => (value as Record<string, unknown>)[k] != null)
       .sort()
       .map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k])}`)
       .join(',')}}`
@@ -80,13 +90,24 @@ export async function saveApproval(
     select: { approvedOn: true, details: true },
   })
   if (saved?.approvedOn && details.approvedOn) {
-    const before = (saved.details ?? {}) as Record<string, unknown>
+    // Read the stored minutes with today's defaults, so a field added since the save (a flag that
+    // defaults to false) does not count as a change
+    const stored = ApprovalDetailsSchema.safeParse(saved.details ?? {})
+    const before = (stored.success ? stored.data : (saved.details ?? {})) as Record<string, unknown>
     const after = details as unknown as Record<string, unknown>
     const changed = MINUTES_FIELDS.filter((key) => canonical(before[key]) !== canonical(after[key]))
     if (changed.length > 0 || calendarDayOf(saved.approvedOn) !== details.approvedOn) {
       throw new ValidationError(
         `Les comptes de l'exercice ${fiscalYear.year} sont approuvés depuis le ${formatIsoDateFr(calendarDayOf(saved.approvedOn) ?? '')}\u00a0: la décision ne se modifie plus telle qu'elle a été adoptée. Seules les informations de dépôt changent encore. Pour corriger une erreur de saisie, effacez d'abord la date d'approbation.`,
       )
+    }
+  }
+
+  // Inscribed in the register of decisions (lib/registers): the approval stays as inscribed
+  if (saved?.approvedOn && calendarDayOf(saved.approvedOn) !== (details.approvedOn ?? null)) {
+    const number = await inscribedApproval(companyId, fiscalYear.id)
+    if (number !== null) {
+      throw new ValidationError(`L'approbation des comptes de l'exercice ${fiscalYear.year} est inscrite au registre des décisions (n° ${number})\u00a0: sa date ne se modifie plus. Annulez d'abord cette inscription si c'est la dernière du registre.`)
     }
   }
 

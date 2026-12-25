@@ -51,6 +51,8 @@ interface ImportResult {
 interface StripeImportResult {
   tiers: { created: number }
   invoices: { created: number; updated: number; unchanged: number }
+  creditNotes: { created: number; updated: number; unchanged: number }
+  creditNotesSkipped?: string
   refused: Array<{ reference: string; reason: string }>
   payments: { booked: number; alreadyBooked: Array<{ invoiceNumber: string; chargeId: string }>; failed: Array<{ invoiceNumber: string; reason: string }> }
 }
@@ -113,9 +115,12 @@ export function InvoiceList({ companyId, direction }: { companyId: string; direc
       if (!response.ok) throw new Error(await responseError(response, 'L’import depuis Stripe n’a pas abouti. Réessayez.'))
       const result = (await response.json()) as StripeImportResult
       const imported = result.invoices.created + result.invoices.updated
+      const credits = result.creditNotes.created + result.creditNotes.updated
       const { payments } = result
       toast.success(
         `${plural(imported, 'facture importée', 'factures importées')}, ${plural(result.tiers.created, 'tiers créé', 'tiers créés')}` +
+          (credits ? `, ${plural(credits, 'avoir importé', 'avoirs importés')}` : '') +
+          (result.creditNotesSkipped ? `\u00a0; ${result.creditNotesSkipped}` : '') +
           (payments.booked ? `, ${plural(payments.booked, 'paiement Stripe préparé', 'paiements Stripe préparés')} (à valider)` : '') +
           (result.refused.length ? `\u00a0; ${plural(result.refused.length, 'facture écartée', 'factures écartées')} (${result.refused[0].reference}\u00a0: ${result.refused[0].reason})` : '') +
           (payments.alreadyBooked.length
@@ -242,7 +247,8 @@ export function InvoiceList({ companyId, direction }: { companyId: string; direc
                       </span>
                       <span className="text-muted-foreground flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span>
-                          {invoice.typeCode === '381' ? 'Avoir ' : ''}
+                          {/* LAW-MISSING: invoice type codes (381, 386), UNTDID 1001 code list of EN 16931 */}
+                          {invoice.typeCode === '381' ? 'Avoir ' : invoice.typeCode === '386' ? 'Acompte ' : ''}
                           {invoice.number ? `n°\u00a0${invoice.number}` : 'numéro à l’émission'}, <DateDisplay value={invoice.issueDate} />
                           {sale && invoiceOriginLabel(invoice.origin, invoice.createdInQonto) ? `, ${invoiceOriginLabel(invoice.origin, invoice.createdInQonto)?.toLowerCase()}` : ''}
                         </span>
@@ -281,7 +287,7 @@ export function InvoiceList({ companyId, direction }: { companyId: string; direc
                           </TableCell>
                           <TableCell>
                             <Link href={`${base}/${invoice.id}`} className="text-link underline-offset-4 hover:underline">
-                              {invoice.typeCode === '381' ? 'Avoir ' : ''}
+                              {invoice.typeCode === '381' ? 'Avoir ' : invoice.typeCode === '386' ? 'Acompte ' : ''}
                               {invoice.number ?? <span className="text-muted-foreground">À l’émission</span>}
                             </Link>
                             {sale && invoiceOriginLabel(invoice.origin, invoice.createdInQonto) ? (

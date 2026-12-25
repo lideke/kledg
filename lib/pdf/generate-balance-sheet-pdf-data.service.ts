@@ -3,10 +3,12 @@
  */
 
 import { safeLogoSrc } from '@/lib/companies/logo'
+import { legalMentions, legalMentionsInputOf } from '@/lib/legal-mentions/mentions'
 import { prisma } from '@/lib/prisma'
 import { NotFoundError } from '@/lib/accounting/errors'
 import { generateBalanceSheet } from '@/lib/reports/balance-sheet/generate-balance-sheet.service'
 import { formatAddress } from '@/lib/utils/address'
+import type { DraftPreviewOption } from '@/lib/reports/draft-preview'
 import type { BalanceSheetData } from '@/lib/reports/balance-sheet/types'
 
 export interface BalanceSheetPDFData {
@@ -14,6 +16,8 @@ export interface BalanceSheetPDFData {
     id: string
     name: string
     siren: string
+    /** Form and capital, SIREN and RCS (C. com. R123-237, R123-238; lib/legal-mentions): the annual accounts go to third parties. */
+    identity: string
     address?: string | null
     logo?: string | null
   }
@@ -37,7 +41,8 @@ export interface BalanceSheetPDFData {
 export async function generateBalanceSheetPDFData(
   companyId: string,
   fiscalYearId: string,
-  reportVariant: 'complete' | 'simplified' = 'complete'
+  reportVariant: 'complete' | 'simplified' = 'complete',
+  options: DraftPreviewOption = {}
 ): Promise<BalanceSheetPDFData> {
   // Get company
   const company = await prisma.company.findUnique({
@@ -64,7 +69,8 @@ export async function generateBalanceSheetPDFData(
   const balanceSheet = await generateBalanceSheet(
     companyId,
     fiscalYearId,
-    reportVariant
+    reportVariant,
+    options
   )
 
   // Format company address
@@ -83,6 +89,7 @@ export async function generateBalanceSheetPDFData(
       id: company.id,
       name: company.name,
       siren: company.siren,
+      identity: legalMentions(legalMentionsInputOf({ ...company, address: null }, true)).legalInfo ?? `SIREN ${company.siren}`,
       address,
       // Re-checked at render time: react-pdf fetches whatever source it is given
       logo: safeLogoSrc(company.logo),
